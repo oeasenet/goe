@@ -5,6 +5,7 @@ import (
 	"crypto/rand"
 	"encoding/base64"
 	"errors"
+	"fmt"
 	"math"
 	mrand "math/rand/v2"
 	"sync"
@@ -73,6 +74,11 @@ const (
 
 	// MinLockValidity is the minimum lock validity time to be considered valid.
 	MinLockValidity = 2 * time.Millisecond
+
+	// releaseTimeout bounds one release of the lock across all pools. The
+	// release is detached from the caller's context (see releaseOnPools), so
+	// this is what keeps Unlock from blocking on an unreachable Redis.
+	releaseTimeout = time.Second
 )
 
 // Mutex implements a distributed mutual exclusion lock using the Redlock algorithm.
@@ -197,7 +203,7 @@ func (m *Mutex) Lock(ctx context.Context) error {
 		}
 
 		// Failed to acquire quorum - release all locks
-		m.releaseOnPools(ctx)
+		_, _, _ = m.releaseOnPools(ctx)
 
 		// Wait before retrying with random jitter
 		if i < tries-1 {
@@ -277,7 +283,7 @@ func (m *Mutex) TryLock(ctx context.Context) (bool, error) {
 	}
 
 	// Failed - release all locks
-	m.releaseOnPools(ctx)
+	_, _, _ = m.releaseOnPools(ctx)
 
 	// The failure of a pool is the reason the lock was not taken only when
 	// the failed pools could have completed the quorum. When enough pools
@@ -290,6 +296,19 @@ func (m *Mutex) TryLock(ctx context.Context) (bool, error) {
 }
 
 // Unlock releases the lock on all Redis instances.
+//
+// It returns nil when a quorum of instances deleted the key. It returns
+// ErrLockNotHeld when the lock was not held, or was no longer held on a
+// quorum — it expired, and possibly another holder has it now. When instances
+// that could have completed the quorum failed to answer, it returns the
+// backend error instead, and the key is left to its expiry there.
+//
+// The release does not run on the caller's context: it is detached from its
+// cancellation and bounded by its own short timeout, so `defer mu.Unlock(ctx)`
+// releases the lock even though a request context is usually done by then.
+//
+// Whatever the outcome, the mutex no longer considers itself the holder
+// afterwards.
 func (m *Mutex) Unlock(ctx context.Context) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -298,23 +317,39 @@ func (m *Mutex) Unlock(ctx context.Context) error {
 		return ErrLockNotHeld
 	}
 
-	// Release on all pools (best effort)
-	m.releaseOnPools(ctx)
+	released, failed, err := m.releaseOnPools(ctx)
 
-	m.logger.Debug("Lock released",
-		"name", m.name,
-		"value", m.value,
-	)
-
+	name, value := m.name, m.value
 	m.acquired = false
 	m.until = time.Time{}
 	m.value = "" // Clear value so next Lock() generates a fresh one
 
-	return nil
+	if released >= m.quorum {
+		m.logger.Debug("Lock released",
+			"name", name,
+			"value", value,
+		)
+		return nil
+	}
+
+	// Enough instances answered "not yours" to rule a quorum out: the lock
+	// was lost before this call, whatever the instances that failed hold.
+	if released+failed < m.quorum {
+		return ErrLockNotHeld
+	}
+	return fmt.Errorf("lock: release failed: %w", err)
 }
 
 // Extend extends the lock's expiration time on all instances.
 // This should be called periodically for long-running operations.
+//
+// Every failure is an ErrLockExtendFailed, for two different reasons. When
+// enough instances answered that this holder's key is gone to rule a quorum
+// out, the lock is lost and the mutex lets go of it. When instances that
+// could have completed the quorum could not be asked — the context was
+// cancelled, the connection failed — the error also wraps that cause, and the
+// mutex keeps the lock as it was: it may well still be held until its
+// previous expiry, so Extend can be retried and Unlock still releases it.
 func (m *Mutex) Extend(ctx context.Context) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -326,11 +361,16 @@ func (m *Mutex) Extend(ctx context.Context) error {
 	expiry := m.options.Expiry
 	start := time.Now()
 
-	successCount := m.extendOnPools(ctx, expiry)
+	successCount, failedCount, err := m.extendOnPools(ctx, expiry)
 	elapsed := time.Since(start)
 
 	// Check quorum
 	if successCount < m.quorum {
+		if successCount+failedCount >= m.quorum {
+			// Not extended, but not known to be lost either.
+			return fmt.Errorf("%w: %w", ErrLockExtendFailed, err)
+		}
+
 		// Lost lock on majority of instances
 		m.acquired = false
 		m.until = time.Time{}
@@ -439,47 +479,88 @@ func (m *Mutex) acquireOnPools(ctx context.Context, expiry time.Duration) (int, 
 	return successCount, failedCount, lastErr
 }
 
-// releaseOnPools releases the lock on all pools (best effort).
-func (m *Mutex) releaseOnPools(ctx context.Context) {
+// releaseOnPools releases the lock on all pools. It returns the number of
+// pools that deleted this holder's key, the number that failed to answer, and
+// the last error any of those returned. A pool that answered that the key is
+// not this holder's counts as neither.
+//
+// The release never runs on the caller's context. A lock is released on the
+// way out — in a defer, or after an acquisition that failed — which is when
+// that context is most likely to be done already, and a release that is
+// skipped leaves the key set for its full expiry. The context is detached
+// from the caller's cancellation and given releaseTimeout instead.
+func (m *Mutex) releaseOnPools(ctx context.Context) (int, int, error) {
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), releaseTimeout)
+	defer cancel()
+
 	if len(m.pools) == 1 {
 		// Single pool - simple release
-		_, _ = m.pools[0].Eval(ctx, deleteScript, []string{m.name}, m.value)
-		return
+		res, err := m.pools[0].Eval(ctx, deleteScript, []string{m.name}, m.value)
+		if err != nil {
+			return 0, 1, err
+		}
+		if scriptApplied(res) {
+			return 1, 0, nil
+		}
+		return 0, 0, nil
 	}
 
 	// Multiple pools - release in parallel
-	var wg sync.WaitGroup
+	type result struct {
+		released bool
+		err      error
+	}
+
+	results := make(chan result, len(m.pools))
 
 	for _, pool := range m.pools {
-		wg.Go(func() {
+		go func(p Pool) {
 			// Use a short timeout for release
 			releaseCtx, cancel := context.WithTimeout(ctx, 50*time.Millisecond)
 			defer cancel()
-			_, _ = pool.Eval(releaseCtx, deleteScript, []string{m.name}, m.value)
-		})
+
+			res, err := p.Eval(releaseCtx, deleteScript, []string{m.name}, m.value)
+			results <- result{released: err == nil && scriptApplied(res), err: err}
+		}(pool)
 	}
 
-	wg.Wait()
+	// Collect results
+	released, failed := 0, 0
+	var lastErr error
+	for range m.pools {
+		r := <-results
+		if r.released {
+			released++
+		}
+		if r.err != nil {
+			failed++
+			lastErr = r.err
+		}
+	}
+
+	return released, failed, lastErr
 }
 
-// extendOnPools extends the lock on all pools.
-// Returns the number of successful extensions.
-func (m *Mutex) extendOnPools(ctx context.Context, expiry time.Duration) int {
+// extendOnPools extends the lock on all pools. It returns the number of pools
+// that extended this holder's key, the number that failed to answer, and the
+// last error any of those returned.
+func (m *Mutex) extendOnPools(ctx context.Context, expiry time.Duration) (int, int, error) {
 	if len(m.pools) == 1 {
 		// Single pool - simple extend
-		result, err := m.pools[0].Eval(ctx, extendScript, []string{m.name}, m.value, int64(expiry/time.Millisecond))
+		res, err := m.pools[0].Eval(ctx, extendScript, []string{m.name}, m.value, int64(expiry/time.Millisecond))
 		if err != nil {
-			return 0
+			return 0, 1, err
 		}
-		if val, ok := result.(int64); ok && val == 1 {
-			return 1
+		if scriptApplied(res) {
+			return 1, 0, nil
 		}
-		return 0
+		return 0, 0, nil
 	}
 
 	// Multiple pools - extend in parallel
 	type result struct {
 		success bool
+		err     error
 	}
 
 	results := make(chan result, len(m.pools))
@@ -490,28 +571,39 @@ func (m *Mutex) extendOnPools(ctx context.Context, expiry time.Duration) int {
 			defer cancel()
 
 			res, err := p.Eval(extendCtx, extendScript, []string{m.name}, m.value, int64(expiry/time.Millisecond))
-			if err != nil {
-				results <- result{success: false}
-				return
-			}
-			if val, ok := res.(int64); ok && val == 1 {
-				results <- result{success: true}
-				return
-			}
-			results <- result{success: false}
+			results <- result{success: err == nil && scriptApplied(res), err: err}
 		}(pool)
 	}
 
 	// Collect results
-	successCount := 0
-	for i := 0; i < len(m.pools); i++ {
+	successCount, failedCount := 0, 0
+	var lastErr error
+	for range m.pools {
 		r := <-results
 		if r.success {
 			successCount++
 		}
+		if r.err != nil {
+			failedCount++
+			lastErr = r.err
+		}
 	}
 
-	return successCount
+	return successCount, failedCount, lastErr
+}
+
+// scriptApplied reports whether a delete or extend script found this holder's
+// value under the key and acted on it: both return 1 then, and 0 otherwise.
+func scriptApplied(res any) bool {
+	val, ok := res.(int64)
+	return ok && val == 1
+}
+
+// held reports whether the mutex currently considers itself the lock holder.
+func (m *Mutex) held() bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.acquired
 }
 
 // calculateRetryDelay calculates the retry delay with random jitter.

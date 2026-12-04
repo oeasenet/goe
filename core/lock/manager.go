@@ -7,6 +7,7 @@ import (
 	"net/url"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -479,13 +480,11 @@ func (m *Manager) Mode() string {
 
 // recordAcquire records a successful lock acquisition.
 func (m *Manager) recordAcquire() {
-	m.activeLocks.Add(1)
 	m.totalAcquired.Add(1)
 }
 
-// recordRelease records a lock release.
+// recordRelease records a lock that Unlock released.
 func (m *Manager) recordRelease() {
-	m.activeLocks.Add(-1)
 	m.totalReleased.Add(1)
 }
 
@@ -495,14 +494,44 @@ func (m *Manager) recordFailed() {
 }
 
 // trackedMutex wraps a Mutex to track statistics.
+//
+// The acquired, released and failed totals count calls. ActiveLocks is not a
+// call count: it is the number of mutexes that currently consider themselves
+// the holder, and it follows the mutex's own state after every operation. A
+// lock therefore stops being active exactly once however it ends — released
+// by Unlock, found gone by Unlock, or lost on Extend — and a mutex that is
+// locked again after an expiry nobody reported is still one active lock. A
+// lock that expires in Redis is only noticed by the next call on its mutex.
 type trackedMutex struct {
 	*Mutex
 	manager *Manager
+
+	// activeMu guards active, which records whether this mutex is currently
+	// included in the manager's ActiveLocks.
+	activeMu sync.Mutex
+	active   bool
+}
+
+// syncActive brings the manager's ActiveLocks in line with whether the mutex
+// holds the lock now.
+func (t *trackedMutex) syncActive() {
+	t.activeMu.Lock()
+	defer t.activeMu.Unlock()
+
+	held := t.held()
+	switch {
+	case held && !t.active:
+		t.manager.activeLocks.Add(1)
+	case !held && t.active:
+		t.manager.activeLocks.Add(-1)
+	}
+	t.active = held
 }
 
 // Lock acquires the lock with stats tracking.
 func (t *trackedMutex) Lock(ctx context.Context) error {
 	err := t.Mutex.Lock(ctx)
+	t.syncActive()
 	if err != nil {
 		if err != context.Canceled && err != context.DeadlineExceeded {
 			t.manager.recordFailed()
@@ -516,6 +545,7 @@ func (t *trackedMutex) Lock(ctx context.Context) error {
 // TryLock attempts to acquire the lock with stats tracking.
 func (t *trackedMutex) TryLock(ctx context.Context) (bool, error) {
 	acquired, err := t.Mutex.TryLock(ctx)
+	t.syncActive()
 	if err != nil {
 		t.manager.recordFailed()
 		return false, err
@@ -526,12 +556,22 @@ func (t *trackedMutex) TryLock(ctx context.Context) (bool, error) {
 	return acquired, nil
 }
 
-// Unlock releases the lock with stats tracking.
+// Unlock releases the lock with stats tracking. The lock stops being active
+// whatever Unlock returns; it counts as released only when Unlock succeeded.
 func (t *trackedMutex) Unlock(ctx context.Context) error {
 	err := t.Mutex.Unlock(ctx)
+	t.syncActive()
 	if err != nil {
 		return err
 	}
 	t.manager.recordRelease()
 	return nil
+}
+
+// Extend extends the lock with stats tracking: a lock that turns out to be
+// lost stops being active here, not at an Unlock that may never come.
+func (t *trackedMutex) Extend(ctx context.Context) error {
+	err := t.Mutex.Extend(ctx)
+	t.syncActive()
+	return err
 }

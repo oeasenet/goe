@@ -2,6 +2,8 @@ package lock
 
 import (
 	"context"
+	"errors"
+	"strconv"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -712,6 +714,276 @@ func TestMutex_TryLockWithoutQuorum(t *testing.T) {
 			value, _ := p.get("test:lock:taken")
 			assert.Equal(t, "somebody-else", value, "the other holder's lock must be left alone")
 		}
+	})
+}
+
+// TestMutex_UnlockReportsWhatHappened covers the outcomes Unlock used to
+// flatten into nil. The release script's error and its 0 result ("not yours")
+// were both discarded, so Unlock reported success when the lock had expired
+// and been taken over, and when Redis could not be reached at all.
+func TestMutex_UnlockReportsWhatHappened(t *testing.T) {
+	const key = "test:lock:unlock"
+	ctx := context.Background()
+
+	lock := func(t *testing.T, pools ...Pool) *Mutex {
+		t.Helper()
+		mutex := NewMutex(key, pools, &testLogger{}, contract.WithExpiry(5*time.Second))
+		require.NoError(t, mutex.Lock(ctx))
+		return mutex
+	}
+
+	t.Run("released", func(t *testing.T) {
+		pool := newFakePool("a")
+		mutex := lock(t, pool)
+
+		require.NoError(t, mutex.Unlock(ctx))
+		_, held := pool.get(key)
+		assert.False(t, held)
+	})
+
+	t.Run("expired and taken over by another holder", func(t *testing.T) {
+		pool := newFakePool("a")
+		mutex := lock(t, pool)
+		pool.put(key, "somebody-else")
+
+		assert.ErrorIs(t, mutex.Unlock(ctx), ErrLockNotHeld)
+		value, _ := pool.get(key)
+		assert.Equal(t, "somebody-else", value, "the new holder's lock must be left alone")
+	})
+
+	t.Run("expired", func(t *testing.T) {
+		pool := newFakePool("a")
+		mutex := lock(t, pool)
+		pool.drop(key)
+
+		assert.ErrorIs(t, mutex.Unlock(ctx), ErrLockNotHeld)
+	})
+
+	t.Run("backend failure", func(t *testing.T) {
+		pool := newFakePool("a")
+		mutex := lock(t, pool)
+		down := errors.New("dial tcp: connection refused")
+		pool.setDown(down)
+
+		err := mutex.Unlock(ctx)
+		require.ErrorIs(t, err, down)
+		assert.NotErrorIs(t, err, ErrLockNotHeld,
+			"an unreachable backend is not the same answer as a lock that was lost")
+
+		// The mutex has let go either way: the key is left to its expiry.
+		assert.Zero(t, mutex.TTL())
+		assert.ErrorIs(t, mutex.Unlock(ctx), ErrLockNotHeld)
+	})
+
+	t.Run("quorum released with one pool down", func(t *testing.T) {
+		a, b, c := newFakePool("a"), newFakePool("b"), newFakePool("c")
+		mutex := lock(t, a, b, c)
+		c.setDown(errors.New("dial tcp: connection refused"))
+
+		require.NoError(t, mutex.Unlock(ctx), "two of three pools deleted the key")
+	})
+
+	t.Run("no quorum released", func(t *testing.T) {
+		a, b, c := newFakePool("a"), newFakePool("b"), newFakePool("c")
+		mutex := lock(t, a, b, c)
+		a.put(key, "somebody-else")
+		b.put(key, "somebody-else")
+
+		assert.ErrorIs(t, mutex.Unlock(ctx), ErrLockNotHeld)
+		_, held := c.get(key)
+		assert.False(t, held, "the pool that still had the key is released")
+	})
+
+	t.Run("lost on a quorum while another pool is down", func(t *testing.T) {
+		// The pool that is down cannot change the answer: two of three
+		// already said the lock belongs to somebody else.
+		a, b, c := newFakePool("a"), newFakePool("b"), newFakePool("c")
+		mutex := lock(t, a, b, c)
+		a.put(key, "somebody-else")
+		b.put(key, "somebody-else")
+		c.setDown(errors.New("dial tcp: connection refused"))
+
+		err := mutex.Unlock(ctx)
+		assert.ErrorIs(t, err, ErrLockNotHeld)
+	})
+
+	t.Run("a pool that is down could have completed the quorum", func(t *testing.T) {
+		a, b, c := newFakePool("a"), newFakePool("b"), newFakePool("c")
+		mutex := lock(t, a, b, c)
+		b.put(key, "somebody-else")
+		down := errors.New("dial tcp: connection refused")
+		c.setDown(down)
+
+		err := mutex.Unlock(ctx)
+		require.ErrorIs(t, err, down)
+		assert.NotErrorIs(t, err, ErrLockNotHeld)
+	})
+}
+
+// TestMutex_UnlockWithCancelledContext is the `defer mu.Unlock(ctx)` case with
+// a request context: by the time the handler returns the context is often
+// done. The release ran on that context, so it never reached Redis, Unlock
+// returned nil, and the key stayed set for its whole expiry.
+func TestMutex_UnlockWithCancelledContext(t *testing.T) {
+	const key = "test:lock:unlock-cancelled"
+
+	for _, n := range []int{1, 3} {
+		pools := make([]Pool, n)
+		fakes := make([]*fakePool, n)
+		for i := range n {
+			fakes[i] = newFakePool(strconv.Itoa(i))
+			pools[i] = fakes[i]
+		}
+		mutex := NewMutex(key, pools, &testLogger{}, contract.WithExpiry(5*time.Second))
+		require.NoError(t, mutex.Lock(context.Background()))
+
+		ctx, cancel := context.WithCancel(context.Background())
+		cancel()
+
+		require.NoError(t, mutex.Unlock(ctx))
+		for _, p := range fakes {
+			_, held := p.get(key)
+			assert.False(t, held, "%d pool(s): the key must be deleted although the context was cancelled", n)
+		}
+	}
+}
+
+// TestMutex_UnlockWithCancelledContext_Redis is the same case against a real
+// server, because it rests on how go-redis treats a context that is done.
+func TestMutex_UnlockWithCancelledContext_Redis(t *testing.T) {
+	pool := getTestPool(t)
+	defer func() { _ = pool.Close() }()
+	client := pool.(*ClientPool).Client()
+
+	const key = "test:lock:unlock-cancelled-redis"
+	cleanupKeys(t, client, key)
+	defer cleanupKeys(t, client, key)
+
+	mutex := NewMutex(key, []Pool{pool}, &testLogger{t: t}, contract.WithExpiry(30*time.Second))
+	require.NoError(t, mutex.Lock(context.Background()))
+
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	require.NoError(t, mutex.Unlock(ctx))
+
+	exists, err := client.Exists(context.Background(), key).Result()
+	require.NoError(t, err)
+	assert.Zero(t, exists, "the key must be deleted although the caller's context was cancelled")
+}
+
+// TestMutex_UnlockAfterTakeover_Redis runs the takeover case against a real
+// server: the release script answers 0 and Unlock must say so.
+func TestMutex_UnlockAfterTakeover_Redis(t *testing.T) {
+	pool := getTestPool(t)
+	defer func() { _ = pool.Close() }()
+	client := pool.(*ClientPool).Client()
+
+	const key = "test:lock:unlock-takeover-redis"
+	ctx := context.Background()
+	cleanupKeys(t, client, key)
+	defer cleanupKeys(t, client, key)
+
+	mutex := NewMutex(key, []Pool{pool}, &testLogger{t: t}, contract.WithExpiry(30*time.Second))
+	require.NoError(t, mutex.Lock(ctx))
+
+	// The lock expires and another holder takes it.
+	require.NoError(t, client.Set(ctx, key, "somebody-else", 30*time.Second).Err())
+
+	assert.ErrorIs(t, mutex.Unlock(ctx), ErrLockNotHeld)
+	value, err := client.Get(ctx, key).Result()
+	require.NoError(t, err)
+	assert.Equal(t, "somebody-else", value)
+}
+
+// TestMutex_FailedLockLeavesNoKeyBehind: an acquisition that fails because the
+// caller's context ended while the reply was on its way has still set the key.
+// The clean-up release ran on the same dead context and did nothing, so a
+// lock nobody held blocked everyone else for its full expiry.
+func TestMutex_FailedLockLeavesNoKeyBehind(t *testing.T) {
+	const key = "test:lock:abandoned"
+
+	pool := newFakePool("a")
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	// The context ends after Redis has set the key and before the reply
+	// reaches the caller.
+	pool.onSetNX = cancel
+
+	mutex := NewMutex(key, []Pool{pool}, &testLogger{}, contract.WithExpiry(5*time.Second))
+	require.ErrorIs(t, mutex.Lock(ctx), context.Canceled)
+
+	_, held := pool.get(key)
+	assert.False(t, held, "the key of a failed acquisition must not outlive it")
+}
+
+// TestMutex_ExtendFailure separates the two reasons Extend can fail. When the
+// backend answers that the lock is gone, the mutex lets go. When the backend
+// could not be asked — a cancelled context, a connection error — the lock may
+// well still be held, yet the mutex used to forget it: the key then stayed in
+// Redis for its full expiry with no way left to release it, because Unlock
+// answered ErrLockNotHeld.
+func TestMutex_ExtendFailure(t *testing.T) {
+	const key = "test:lock:extend"
+	bg := context.Background()
+
+	t.Run("lock lost", func(t *testing.T) {
+		pool := newFakePool("a")
+		mutex := NewMutex(key, []Pool{pool}, &testLogger{}, contract.WithExpiry(5*time.Second))
+		require.NoError(t, mutex.Lock(bg))
+		pool.drop(key)
+
+		assert.ErrorIs(t, mutex.Extend(bg), ErrLockExtendFailed)
+		assert.Zero(t, mutex.TTL())
+		assert.ErrorIs(t, mutex.Unlock(bg), ErrLockNotHeld)
+	})
+
+	t.Run("cancelled context keeps the lock", func(t *testing.T) {
+		pool := newFakePool("a")
+		mutex := NewMutex(key, []Pool{pool}, &testLogger{}, contract.WithExpiry(5*time.Second))
+		require.NoError(t, mutex.Lock(bg))
+
+		ctx, cancel := context.WithCancel(bg)
+		cancel()
+		err := mutex.Extend(ctx)
+		require.ErrorIs(t, err, ErrLockExtendFailed)
+		require.ErrorIs(t, err, context.Canceled)
+
+		assert.Positive(t, mutex.TTL(), "the lock was not extended, but it is still held")
+		require.NoError(t, mutex.Unlock(bg), "a lock that is still held must still be releasable")
+		_, held := pool.get(key)
+		assert.False(t, held)
+	})
+
+	t.Run("backend failure keeps the lock", func(t *testing.T) {
+		pool := newFakePool("a")
+		mutex := NewMutex(key, []Pool{pool}, &testLogger{}, contract.WithExpiry(5*time.Second))
+		require.NoError(t, mutex.Lock(bg))
+
+		down := errors.New("dial tcp: connection refused")
+		pool.setDown(down)
+		err := mutex.Extend(bg)
+		require.ErrorIs(t, err, ErrLockExtendFailed)
+		require.ErrorIs(t, err, down)
+
+		pool.setDown(nil)
+		require.NoError(t, mutex.Extend(bg), "the backend is back and the lock was never lost")
+		require.NoError(t, mutex.Unlock(bg))
+	})
+
+	t.Run("lost on a quorum while another pool is down", func(t *testing.T) {
+		a, b, c := newFakePool("a"), newFakePool("b"), newFakePool("c")
+		mutex := NewMutex(key, []Pool{a, b, c}, &testLogger{}, contract.WithExpiry(5*time.Second))
+		require.NoError(t, mutex.Lock(bg))
+
+		a.drop(key)
+		b.drop(key)
+		down := errors.New("dial tcp: connection refused")
+		c.setDown(down)
+
+		err := mutex.Extend(bg)
+		require.ErrorIs(t, err, ErrLockExtendFailed)
+		assert.NotErrorIs(t, err, down, "two of three answered: the pool that is down cannot change that")
+		assert.Zero(t, mutex.TTL())
 	})
 }
 

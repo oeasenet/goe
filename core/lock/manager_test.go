@@ -2,6 +2,7 @@ package lock
 
 import (
 	"context"
+	"errors"
 	"runtime"
 	"strconv"
 	"testing"
@@ -253,6 +254,93 @@ func TestManager_NewMutexDoesNotRetainMutexes(t *testing.T) {
 		time.Sleep(10 * time.Millisecond)
 	}
 	runtime.KeepAlive(manager)
+}
+
+// TestManager_ActiveLocksFollowsEveryEnding checks that ActiveLocks goes back
+// down exactly once however a lock ends. It was decremented only by an Unlock
+// that returned nil, so a lock that ended any other way — lost on Extend, or
+// found expired by Unlock — stayed counted as active for good.
+func TestManager_ActiveLocksFollowsEveryEnding(t *testing.T) {
+	ctx := context.Background()
+
+	setup := func(t *testing.T) (*Manager, *fakePool, contract.Mutex) {
+		t.Helper()
+		pool := newFakePool("a")
+		cfg := DefaultConfig()
+		cfg.DefaultKeyPrefix = "test:lock:"
+		manager := &Manager{pools: []Pool{pool}, config: cfg, logger: &testLogger{}}
+		mutex := manager.NewMutex("stats")
+		require.NoError(t, mutex.Lock(ctx))
+		require.Equal(t, int64(1), manager.activeLocks.Load())
+		return manager, pool, mutex
+	}
+
+	t.Run("released", func(t *testing.T) {
+		manager, _, mutex := setup(t)
+
+		require.NoError(t, mutex.Unlock(ctx))
+		assert.Equal(t, int64(0), manager.activeLocks.Load())
+		assert.Equal(t, int64(1), manager.totalReleased.Load())
+
+		// A second Unlock has nothing to end.
+		assert.ErrorIs(t, mutex.Unlock(ctx), ErrLockNotHeld)
+		assert.Equal(t, int64(0), manager.activeLocks.Load())
+		assert.Equal(t, int64(1), manager.totalReleased.Load())
+	})
+
+	t.Run("found expired by Unlock", func(t *testing.T) {
+		manager, pool, mutex := setup(t)
+		pool.drop(mutex.Name())
+
+		assert.ErrorIs(t, mutex.Unlock(ctx), ErrLockNotHeld)
+		assert.Equal(t, int64(0), manager.activeLocks.Load(), "the lock is over; it must not stay active")
+		assert.Equal(t, int64(0), manager.totalReleased.Load(), "nothing was released")
+	})
+
+	t.Run("lost on Extend, then Unlock", func(t *testing.T) {
+		manager, pool, mutex := setup(t)
+		pool.drop(mutex.Name())
+
+		assert.ErrorIs(t, mutex.Extend(ctx), ErrLockExtendFailed)
+		assert.Equal(t, int64(0), manager.activeLocks.Load(), "the lock is over; it must not stay active")
+
+		assert.ErrorIs(t, mutex.Unlock(ctx), ErrLockNotHeld)
+		assert.Equal(t, int64(0), manager.activeLocks.Load(), "one lock ends once")
+	})
+
+	t.Run("Extend that could not reach the backend", func(t *testing.T) {
+		manager, pool, mutex := setup(t)
+		pool.setDown(errors.New("dial tcp: connection refused"))
+
+		require.Error(t, mutex.Extend(ctx))
+		assert.Equal(t, int64(1), manager.activeLocks.Load(), "the lock is still held")
+
+		pool.setDown(nil)
+		require.NoError(t, mutex.Unlock(ctx))
+		assert.Equal(t, int64(0), manager.activeLocks.Load())
+		assert.Equal(t, int64(1), manager.totalReleased.Load())
+	})
+
+	t.Run("Unlock that could not reach the backend", func(t *testing.T) {
+		manager, pool, mutex := setup(t)
+		pool.setDown(errors.New("dial tcp: connection refused"))
+
+		require.Error(t, mutex.Unlock(ctx))
+		assert.Equal(t, int64(0), manager.activeLocks.Load(), "the mutex has let go")
+		assert.Equal(t, int64(0), manager.totalReleased.Load(), "nothing was released")
+	})
+
+	t.Run("locked again after an expiry nobody reported", func(t *testing.T) {
+		manager, pool, mutex := setup(t)
+		pool.drop(mutex.Name())
+
+		require.NoError(t, mutex.Lock(ctx))
+		assert.Equal(t, int64(1), manager.activeLocks.Load(), "one mutex is one active lock")
+		assert.Equal(t, int64(2), manager.totalAcquired.Load())
+
+		require.NoError(t, mutex.Unlock(ctx))
+		assert.Equal(t, int64(0), manager.activeLocks.Load())
+	})
 }
 
 func TestManager_Close(t *testing.T) {
