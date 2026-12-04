@@ -63,8 +63,10 @@ func TestIsDuplicateKeyError(t *testing.T) {
 			expected: true,
 		},
 		{
+			// 11001 used to stand here: it is the duplicate key code of an
+			// update, see TestIsDuplicateKeyError_CommonShapes.
 			name:     "non-duplicate key write exception",
-			err:      mongo.WriteException{WriteErrors: []mongo.WriteError{{Code: 11001}}},
+			err:      mongo.WriteException{WriteErrors: []mongo.WriteError{{Code: 121}}},
 			expected: false,
 		},
 	}
@@ -190,8 +192,8 @@ func TestBuildCompoundIndex(t *testing.T) {
 
 		model := BuildCompoundIndex(fields, name)
 
-		// The order of keys in bson.D matters, but map iteration is random
-		// So we just check that all fields are present
+		// All fields are present with their directions; the key order is
+		// covered by TestBuildCompoundIndex_KeyOrderIsDeterministic.
 		assert.Len(t, model.Keys, 3)
 		assert.NotNil(t, model.Options)
 

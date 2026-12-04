@@ -2,7 +2,10 @@ package mongodb
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"maps"
+	"slices"
 	"time"
 
 	"go.mongodb.org/mongo-driver/v2/bson"
@@ -50,11 +53,17 @@ func BuildTextIndex(fields []string, name string) mongo.IndexModel {
 	return indexModel
 }
 
-// BuildCompoundIndex creates a compound index model
+// BuildCompoundIndex creates a compound index model.
+//
+// The key order defines a compound index, and a map has none, so the keys are
+// taken in ascending order of the field names: {"tenant_id": 1, "created_at":
+// -1} builds the index {created_at: -1, tenant_id: 1}, on every call. For any
+// other key order, pass the keys as a bson.D to BuildIndexModel or
+// BuildUniqueIndex.
 func BuildCompoundIndex(fields map[string]int, name string) mongo.IndexModel {
 	keys := bson.D{}
-	for field, order := range fields {
-		keys = append(keys, bson.E{Key: field, Value: order})
+	for _, field := range slices.Sorted(maps.Keys(fields)) {
+		keys = append(keys, bson.E{Key: field, Value: fields[field]})
 	}
 
 	indexModel := mongo.IndexModel{
@@ -97,26 +106,18 @@ func DefaultContext() (context.Context, context.CancelFunc) {
 
 // Error handling utilities
 
-// IsNoDocumentsError checks if the error is a "no documents" error
+// IsNoDocumentsError checks if the error is, or wraps, the driver's "no
+// documents" error
 func IsNoDocumentsError(err error) bool {
-	return err != nil && err == mongo.ErrNoDocuments
+	return errors.Is(err, mongo.ErrNoDocuments)
 }
 
-// IsDuplicateKeyError checks if the error is a duplicate key error
+// IsDuplicateKeyError checks if the error is a duplicate key error. It is the
+// driver's mongo.IsDuplicateKeyError: true for the error of a single write, of
+// InsertMany and BulkWrite, and of a command such as FindOneAndUpdate with
+// upsert, also when the caller wrapped it.
 func IsDuplicateKeyError(err error) bool {
-	if err == nil {
-		return false
-	}
-
-	if writeException, ok := err.(mongo.WriteException); ok {
-		for _, writeError := range writeException.WriteErrors {
-			if writeError.Code == 11000 {
-				return true
-			}
-		}
-	}
-
-	return false
+	return mongo.IsDuplicateKeyError(err)
 }
 
 // IsNetworkError checks if the error is a network-related error
@@ -127,13 +128,12 @@ func IsNetworkError(err error) bool {
 	return mongo.IsNetworkError(err)
 }
 
-// IsTimeout checks if the error is a timeout error
+// IsTimeout checks if the error is a timeout error. It is the driver's
+// mongo.IsTimeout: true for an exceeded context deadline anywhere in the error
+// chain, a network timeout, an expired maxTimeMS on the server and the
+// driver's own timeout errors. A cancelled context is not a timeout.
 func IsTimeout(err error) bool {
-	if err == nil {
-		return false
-	}
-	// Check for context deadline exceeded or timeout
-	return err == context.DeadlineExceeded
+	return mongo.IsTimeout(err)
 }
 
 // Transaction utilities
