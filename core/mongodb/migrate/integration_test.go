@@ -3,6 +3,7 @@
 package migrate
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"os"
@@ -18,10 +19,9 @@ var testDB *mongo.Database
 
 func TestMain(m *testing.M) {
 	// Setup
-	uri := os.Getenv("MONGO_URI")
-	if uri == "" {
-		uri = "mongodb://localhost:27017"
-	}
+	// The test stack's MongoDB (make test_services_up), or the one
+	// GOE_TEST_MONGO_URI names; MONGO_URI is still read for older setups.
+	uri := cmp.Or(os.Getenv("GOE_TEST_MONGO_URI"), os.Getenv("MONGO_URI"), "mongodb://localhost:27017")
 
 	client, err := mongo.Connect(options.Client().ApplyURI(uri))
 	if err != nil {

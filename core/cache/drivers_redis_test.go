@@ -4,6 +4,8 @@ package cache
 
 import (
 	"context"
+	"net"
+	"strconv"
 	"sync"
 	"testing"
 	"time"
@@ -86,13 +88,31 @@ func TestRedisStoreFactory(t *testing.T) {
 	}
 }
 
+// integrationRedisDB is the database the integration tests use and reset.
+const integrationRedisDB = 15
+
+// integrationRedisConfig points the redis driver at the test Redis: the test
+// stack's (make test_services_up), or the one GOE_TEST_REDIS_ADDR names. These
+// tests reset the database they use, so it must hold nothing worth keeping.
+func integrationRedisConfig(t *testing.T) *config.Module {
+	t.Helper()
+
+	host, portStr, err := net.SplitHostPort(testRedisAddr)
+	require.NoError(t, err)
+	port, err := strconv.Atoi(portStr)
+	require.NoError(t, err)
+
+	cfg := config.NewModule()
+	cfg.Provide().Set("CACHE_REDIS_HOST", host)
+	cfg.Provide().Set("CACHE_REDIS_PORT", port)
+	cfg.Provide().Set("CACHE_REDIS_DATABASE", integrationRedisDB)
+	return cfg
+}
+
 func TestRedisStoreIntegration(t *testing.T) {
 
 	// Create config for Redis
-	cfg := config.NewModule()
-	cfg.Provide().Set("CACHE_REDIS_HOST", "localhost")
-	cfg.Provide().Set("CACHE_REDIS_PORT", 6379)
-	cfg.Provide().Set("CACHE_REDIS_DATABASE", 15) // Use database 15 for testing
+	cfg := integrationRedisConfig(t)
 
 	// Create Redis store
 	store, err := RedisStoreFactory(cfg.Provide())
@@ -174,10 +194,7 @@ func TestRedisStoreIntegration(t *testing.T) {
 func newAtomicTestStore(t *testing.T) contract.CacheStore {
 	t.Helper()
 
-	cfg := config.NewModule()
-	cfg.Provide().Set("CACHE_REDIS_HOST", "localhost")
-	cfg.Provide().Set("CACHE_REDIS_PORT", 6379)
-	cfg.Provide().Set("CACHE_REDIS_DATABASE", 15)
+	cfg := integrationRedisConfig(t)
 
 	store, err := RedisStoreFactory(cfg.Provide())
 	require.NoError(t, err)
@@ -190,7 +207,7 @@ func newAtomicTestStore(t *testing.T) contract.CacheStore {
 func newVerifyClient(t *testing.T) *goredis.Client {
 	t.Helper()
 
-	verify := goredis.NewClient(&goredis.Options{Addr: "localhost:6379", DB: 15})
+	verify := goredis.NewClient(&goredis.Options{Addr: testRedisAddr, DB: integrationRedisDB})
 	t.Cleanup(func() { _ = verify.Close() })
 	return verify
 }
