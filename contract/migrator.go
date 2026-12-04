@@ -13,10 +13,13 @@ type Migrator interface {
 	// UpTo runs migrations up to and including the specified version
 	UpTo(ctx context.Context, version int64) (*MigrationResult, error)
 
-	// Down rolls back N migrations
+	// Down rolls back the newest N applied migrations, newest first. It stops
+	// with an error at the first that cannot be rolled back and rolls back
+	// nothing older; it refuses to run while a failed migration is on record.
 	Down(ctx context.Context, steps int) (*MigrationResult, error)
 
-	// DownTo rolls back to a specific version (exclusive)
+	// DownTo rolls back to a specific version (exclusive). It stops where
+	// Down stops.
 	DownTo(ctx context.Context, version int64) (*MigrationResult, error)
 
 	// Reset rolls back all applied migrations
@@ -52,7 +55,8 @@ type MigrationResult struct {
 	// RolledBack contains the versions that were rolled back
 	RolledBack []int64
 
-	// Skipped contains the versions that were skipped
+	// Skipped contains the versions that were skipped. A rollback fills it no
+	// longer: it stops at a migration it cannot roll back.
 	Skipped []int64
 
 	// Duration is the total time taken for the operation

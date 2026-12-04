@@ -487,7 +487,7 @@ LOG_MODULE_LEVELS=gorm:warn,access:warn  # debug everything except GORM and acce
 **What lands where (default `info`):** module **started / stopped / failed**, the HTTP
 listen address, "database connected", migrations applied, and graceful shutdown stay at
 **Info**. Per-request, per-query, and per-job detail is at **Debug** (opt in per module).
-Recoverable issues (slow SQL, job retries) are **Warn**; failures are **Error**.
+Recoverable issues (slow SQL with `DB_LOG_MODE`, job retries) are **Warn**; failures are **Error**.
 
 **HTTP access log** (`access` module): one line per request with fields `method`, `status`,
 `route`, `host`, `latency`, `duration_ms`, `ip`, `url` (sensitive query values redacted),
@@ -526,9 +526,9 @@ For each connection, use the prefix `DB_` (default) or `DB_{NAME}_` (named conne
 | `DB_DRIVER` | string | **required** | Database driver: `mysql`, `postgres`, `pgsql`, `postgresql`, `sqlite`, `sqlite3`, `sqlserver`, `mssql` |
 | `DB_HOST` | string | **required*** | Database host (not required for SQLite) |
 | `DB_PORT` | string | driver-specific | Database port (MySQL: 3306, PostgreSQL: 5432, SQLServer: 1433) |
-| `DB_DATABASE` | string | **required*** | Database name or SQLite file path |
+| `DB_DATABASE` | string | **required*** | Database name or SQLite file path (SQLite defaults to `:memory:`, which always uses a single connection: the pool settings below do not apply to it) |
 | `DB_USERNAME` | string | - | Database username |
-| `DB_PASSWORD` | string | - | Database password |
+| `DB_PASSWORD` | string | - | Database password, as it is: GOE escapes it for the driver, so do not percent-encode it |
 | `DB_DSN` | string | - | Direct DSN string (overrides individual settings) |
 
 ### Driver-Specific Settings
@@ -536,7 +536,7 @@ For each connection, use the prefix `DB_` (default) or `DB_{NAME}_` (named conne
 | Variable | Type | Default | Description |
 |----------|------|---------|-------------|
 | `DB_CHARSET` | string | `utf8mb4` | Character set (MySQL) |
-| `DB_TIMEZONE` | string | `Local`/`UTC` | Timezone (MySQL uses `Local`, PostgreSQL uses `UTC`) |
+| `DB_TIMEZONE` | string | `Local`/`UTC` | Timezone (MySQL uses `Local`, PostgreSQL uses `UTC`). A zone name such as `Asia/Shanghai` is given as it is |
 | `DB_SSLMODE` | string | `disable` | SSL mode: `disable`, `require`, `verify-ca`, `verify-full` (PostgreSQL) |
 | `DB_ENCRYPT` | string | `disable` | Encryption mode (SQL Server) |
 | `DB_TRUST_SERVER_CERTIFICATE` | string | - | Trust server certificate (SQL Server) |
@@ -554,8 +554,8 @@ For each connection, use the prefix `DB_` (default) or `DB_{NAME}_` (named conne
 
 | Variable | Type | Default | Description |
 |----------|------|---------|-------------|
-| `DB_LOG_MODE` | bool | `false` | Enable GORM SQL logging (queries at Debug, slow queries at Warn, under the `gorm` log module). OR'd with per-connection `DB_{NAME}_LOG_MODE`. |
-| `DB_IGNORE_RECORD_NOT_FOUND_ERROR` | bool | `false` | Suppress record not found errors |
+| `DB_LOG_MODE` | bool | `false` | Enable GORM SQL logging under the `gorm` log module: queries at Debug, queries slower than 200ms at Warn, failed statements at Error. Off, nothing is logged about statements and a failure only reaches the caller. OR'd with per-connection `DB_{NAME}_LOG_MODE`. |
+| `DB_IGNORE_RECORD_NOT_FOUND_ERROR` | bool | `false` | Leave statements that found no record out of the query log. Such a statement is never logged as an error |
 | `DB_DISABLE_FOREIGN_KEY_CONSTRAINT_WHEN_MIGRATING` | bool | `false` | Disable FK constraints during migration |
 
 ### Auto-Migration
@@ -607,7 +607,7 @@ pools while the environment supplies the URI and its credentials.
 |----------|------|---------|-------------|
 | `MONGO_URI` | string | **required** | MongoDB connection URI (e.g., `mongodb://localhost:27017`). Environment-only |
 | `MONGO_DB_NAME` | string | **required** | Database name |
-| `MONGO_USERNAME` | string | - | Username. Environment-only; applies to a URI that embeds no userinfo |
+| `MONGO_USERNAME` | string | - | Username. Environment-only; applies to a URI that embeds no userinfo. An `authSource` or `authMechanism` in that URI applies to it |
 | `MONGO_PASSWORD` | string | - | Password. Environment-only; applies to a URI that embeds no userinfo |
 | `MONGO_MIN_POOL_SIZE` | int | - | Minimum connection pool size |
 | `MONGO_MAX_POOL_SIZE` | int | - | Maximum connection pool size |
@@ -662,13 +662,13 @@ hand-built `Migrator` as before.
 |----------|------|---------|-------------|
 | `MONGODB_MIGRATE_COLLECTION` | string | `_goe_migrations` | Collection name for tracking migration state |
 | `MONGODB_MIGRATE_TIMEOUT` | duration | `5m` | Maximum duration for a single migration execution |
-| `MONGODB_MIGRATE_LOCK_TIMEOUT` | duration | `30m` | Maximum duration for distributed migration lock |
-| `MONGODB_MIGRATE_LOCK_HEARTBEAT` | duration | `30s` | Interval for lock heartbeat updates |
-| `MONGODB_MIGRATE_USE_TRANSACTIONS` | bool | `true` | Use transactions if MongoDB replica set is available |
+| `MONGODB_MIGRATE_LOCK_TIMEOUT` | duration | `30m` | How long the migration lock stays valid without a heartbeat. It does not limit how long migrations run; an instance that stops refreshing loses the lock after it |
+| `MONGODB_MIGRATE_LOCK_HEARTBEAT` | duration | `30s` | Interval for lock heartbeat updates. Must be shorter than the lock timeout, or the module does not start |
+| `MONGODB_MIGRATE_USE_TRANSACTIONS` | bool | `true` | Whether `Migrator.RunInTransaction` opens a transaction (it needs a replica set; set `false` on a standalone server). Migrations are not wrapped in one automatically: call `RunInTransaction` where the work needs it |
 | `MONGODB_MIGRATE_VERIFY_CHECKSUMS` | bool | `true` | Verify migration checksums on startup to detect modifications |
 | `MONGODB_MIGRATE_AUTO` | bool | `false` | Automatically run pending migrations on application start |
-| `MONGODB_MIGRATE_VERSION_SCHEME` | string | `sequential` | Version scheme: `sequential` (1, 2, 3...) or `timestamp` |
-| `MONGODB_MIGRATE_SCHEMA_VERSION_FIELD` | string | `_goe_sv` | Field name for document-level schema versioning |
+| `MONGODB_MIGRATE_VERSION_SCHEME` | string | `sequential` | Validated but otherwise unused: versions are ordered numerically whichever scheme is named |
+| `MONGODB_MIGRATE_SCHEMA_VERSION_FIELD` | string | `_goe_sv` | Not implemented: the helpers always write `_goe_sv` |
 | `MONGODB_MIGRATE_DRY_RUN` | bool | `false` | Enable dry-run mode by default (preview without applying) |
 
 ---
