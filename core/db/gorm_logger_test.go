@@ -76,23 +76,30 @@ func TestGormLogging_PerConnectionLogModeLogsQueriesAtDebug(t *testing.T) {
 	assert.Len(t, logger.statements("debug", "SELECT count(*) FROM items"), 1)
 }
 
-func TestGormLogging_FailedStatementIsLoggedAtError(t *testing.T) {
-	for name, settings := range map[string]mapConfig{
-		"log mode on":  {"DB_LOG_MODE": true},
-		"log mode off": {},
-	} {
-		t.Run(name, func(t *testing.T) {
-			db, logger := connectSQLiteWithItems(t, settings)
+func TestGormLogging_FailedStatementIsLoggedAtErrorWithLogMode(t *testing.T) {
+	db, logger := connectSQLiteWithItems(t, mapConfig{"DB_LOG_MODE": true})
 
-			err := db.Exec("INSERT INTO no_such_table (name) VALUES ('x')").Error
-			require.Error(t, err)
+	err := db.Exec("INSERT INTO no_such_table (name) VALUES ('x')").Error
+	require.Error(t, err)
 
-			failures := logger.statements("error", "INSERT INTO no_such_table")
-			require.Len(t, failures, 1, "a failed statement is logged at Error whatever DB_LOG_MODE says")
-			assert.Equal(t, "GORM SQL error", failures[0].msg)
-			assert.Contains(t, failures[0].field("error"), "no such table")
-			assert.Empty(t, logger.statements("debug", "INSERT INTO no_such_table"))
-		})
+	failures := logger.statements("error", "INSERT INTO no_such_table")
+	require.Len(t, failures, 1, "with DB_LOG_MODE a failed statement is logged at Error")
+	assert.Equal(t, "GORM SQL error", failures[0].msg)
+	assert.Contains(t, failures[0].field("error"), "no such table")
+	assert.Empty(t, logger.statements("debug", "INSERT INTO no_such_table"))
+}
+
+// Without DB_LOG_MODE the SQL module logs nothing about statements, failed
+// ones included: the error is returned to the caller, who knows whether a
+// unique-constraint violation, say, is a fault or the expected answer.
+func TestGormLogging_LogModeOffLogsNoFailures(t *testing.T) {
+	db, logger := connectSQLiteWithItems(t, nil)
+
+	err := db.Exec("INSERT INTO no_such_table (name) VALUES ('x')").Error
+	require.Error(t, err)
+
+	for _, level := range []string{"debug", "info", "warn", "error"} {
+		assert.Empty(t, logger.statements(level, "no_such_table"), "without DB_LOG_MODE a failed statement is not logged (%s)", level)
 	}
 }
 

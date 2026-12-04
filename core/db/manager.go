@@ -42,13 +42,16 @@ func (dbm *DatabaseModule) connect(name string) (*gorm.DB, error) {
 		return nil, err
 	}
 
-	// GORM logger configuration. A failed statement is always logged, at
-	// Error. With log mode on every statement is logged: at Debug, a slow one
-	// at Warn. The GOE logger is GORM's logger itself (its Trace method does
-	// the levels); behind gormlogger.New it would only be a writer of
-	// preformatted lines, all of which arrived at one level.
+	// GORM logger configuration. Without log mode nothing is logged about
+	// statements: a failed one returns its error to the caller, who knows
+	// whether it is a fault or an expected answer such as a unique-constraint
+	// violation. With log mode on every statement is logged: at Debug, a slow
+	// one at Warn, a failed one at Error. The GOE logger is GORM's logger
+	// itself (its Trace method does the levels); behind gormlogger.New it
+	// would only be a writer of preformatted lines, all of which arrived at
+	// one level.
 	newLogger := NewGoeGormLogger(dbm.gormLogger)
-	newLogger.level = gormlogger.Error
+	newLogger.level = gormlogger.Silent
 	if dbm.config.GetBool(configPrefix+"LOG_MODE") || dbm.config.GetBool("DB_LOG_MODE") { // Allow global and per-connection log mode
 		newLogger.level = gormlogger.Info
 	}
@@ -296,7 +299,7 @@ const gormSlowThreshold = 200 * time.Millisecond // Can be made configurable
 //
 // A statement that found no record (gorm.ErrRecordNotFound) is not a failed
 // statement: it is logged like a successful one. NewGoeGormLogger starts at
-// Info; the SQL module uses Info with DB_LOG_MODE and Error without it.
+// Info; the SQL module uses Info with DB_LOG_MODE and Silent without it.
 type GoeGormLogger struct {
 	goeLogger contract.Logger
 	level     gormlogger.LogLevel
