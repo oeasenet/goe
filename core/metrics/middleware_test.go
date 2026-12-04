@@ -166,6 +166,28 @@ func TestMiddleware_CountsARecoveredPanicAs500(t *testing.T) {
 	assert.Equal(t, map[string]float64{"GET /panic 500": 1}, requestCounts(t, manager))
 }
 
+// After the chain ran without a match, c.Route() is still the middleware's own
+// Use("/") route. Requests for no route must not be counted as requests for
+// "/", and must not each add a series for the path they asked for.
+func TestMiddleware_UnmatchedRequestsHaveNoPathLabel(t *testing.T) {
+	app, manager := newMiddlewareApp(t)
+	app.Get("/", func(c fiber.Ctx) error { return c.SendString("home") })
+	app.Get("/users/:id", func(c fiber.Ctx) error { return c.SendString("user") })
+
+	require.Equal(t, 200, do(t, app, http.MethodGet, "/", ""))
+	require.Equal(t, 200, do(t, app, http.MethodGet, "/users/42", ""))
+	require.Equal(t, 404, do(t, app, http.MethodGet, "/wp-login.php", ""))
+	require.Equal(t, 404, do(t, app, http.MethodGet, "/.env", ""))
+	require.Equal(t, 405, do(t, app, http.MethodDelete, "/users/42", ""))
+
+	assert.Equal(t, map[string]float64{
+		"GET / 200":          1,
+		"GET /users/:id 200": 1,
+		"GET  404":           2,
+		"DELETE  405":        1,
+	}, requestCounts(t, manager))
+}
+
 // The access log and the error handler above still need the handler's error.
 func TestMiddleware_ReturnsTheHandlerErrorUnchanged(t *testing.T) {
 	manager := NewManager(NewConfig(newTestConfig()), &testLogger{t: t})

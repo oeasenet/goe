@@ -49,9 +49,13 @@ func Middleware(manager contract.MetricsManager) fiber.Handler {
 		defer func() {
 			duration := time.Since(start).Seconds()
 			method := c.Method()
-			path := c.Route().Path // Use route pattern, not actual path
-			if path == "" {
-				path = c.Path()
+			// Use route pattern, not actual path. A request that matched no
+			// route has an empty path label: c.Route() is then still this
+			// middleware's own route, and the path as requested would add a
+			// series for every URL a scanner tries.
+			path := ""
+			if c.Matched() {
+				path = c.Route().Path
 			}
 
 			requestsTotal.WithLabelValues(method, path, strconv.Itoa(status)).Inc()
