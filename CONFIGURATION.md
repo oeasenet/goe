@@ -9,7 +9,12 @@ GOE loads configuration from multiple sources in the following order (later sour
 1. `.env` - Base environment file
 2. `.local.env` - Local overrides (gitignored)
 3. `.{GOE_ENV}.env` - Environment-specific file (e.g., `.prod.env`, `.dev.env`)
-4. System environment variables - Highest priority
+4. System environment variables - Highest priority among the loaded sources
+
+Values set in code rank above all of them: `goe.Options.ConfigOverrides`, a
+module's options, and `goe.Config().Set`. A string in `ConfigOverrides` is read
+exactly as the same text in the environment would be (`"10s"`, `"8080"`,
+`"true"`).
 
 ### File Format
 
@@ -454,7 +459,7 @@ payload types and validation outside a request.
 | `LOG_LEVEL` | string | `info` | Global log level (baseline for every module): `debug`, `info`, `warn`, `error` |
 | `LOG_FORMAT` | string | `text` | Log format: `text` (console) or `json` |
 | `OEASE_ENV` | string | - | With `LOG_FORMAT=json`, the `env` field on every line (falls back to `GOE_ENV`). `service` comes from `APP_NAME` and `version` from `APP_VERSION` (or `log.WithVersion`); unset values are left out |
-| `LOG_OUTPUT` | []string | `console` | Comma-separated outputs: `console` (or `stdout`), `stderr`, `file` (writes `app.log`). An unknown value logs to the console, with a warning naming it |
+| `LOG_OUTPUT` | []string | `console` | Comma-separated outputs: `console` (or `stdout`), `stderr`, `file` (writes `app.log` in the working directory; when it cannot be opened, as on a read-only filesystem, logs go to the console with one warning). An unknown value logs to the console, with a warning naming it |
 | `LOG_CALLER` | bool | `false` | Include caller information in logs |
 | `LOG_STACKTRACE` | bool | `false` | Include stack traces for error logs |
 | `LOG_MODULE_LEVELS` | string | `""` | Per-module level overrides, comma-separated `module:level` pairs (e.g. `gorm:warn,job:debug`). Overrides `LOG_LEVEL` for those modules, up or down. |
@@ -965,21 +970,21 @@ Distributed tracing (and optional metric export) via OpenTelemetry. Enable with 
 
 | Variable | Type | Default | Description |
 |----------|------|---------|-------------|
-| `OTEL_ENABLED` | bool | `true` | Master switch for OpenTelemetry (when `WithOTel` is set) |
+| `OTEL_ENABLED` | bool | `true` | Not implemented: `WithOTel` alone decides. Use `OTEL_EXPORTER_TYPE=none` to export nothing |
 | `OTEL_SERVICE_NAME` | string | `APP_NAME` → `goe-app` | Service name reported on traces |
 | `OTEL_SERVICE_VERSION` | string | `APP_VERSION` → `1.0.0` | Service version reported on traces |
-| `OTEL_TRACES_ENABLED` | bool | `true` | Enable trace generation |
-| `OTEL_METRICS_ENABLED` | bool | `false` | Enable OTel metric export (Prometheus is used by default) |
+| `OTEL_TRACES_ENABLED` | bool | `true` | Not implemented: traces are generated whenever the module is on |
+| `OTEL_METRICS_ENABLED` | bool | `false` | Not implemented: metrics are exported through Prometheus only |
 | `OTEL_TRACES_SAMPLER` | string | `parentbased_traceidratio` | Trace sampler strategy |
-| `OTEL_TRACES_SAMPLER_ARG` | float | `0.1` | Sampler ratio (10%) for ratio-based samplers |
+| `OTEL_TRACES_SAMPLER_ARG` | float | `0.1` | Ratio for the ratio-based samplers, 0 to 1. `0` samples nothing; unset, empty, negative or unparsable falls back to `0.1` |
 | `OTEL_EXPORTER_TYPE` | string | `otlp` | Exporter: `otlp`, `stdout`, or `none` (falls back to `OTEL_EXPORTER`) |
 | `OTEL_EXPORTER` | string | `otlp` | Legacy fallback for `OTEL_EXPORTER_TYPE` |
-| `OTEL_EXPORTER_OTLP_ENDPOINT` | string | `localhost:4317` | OTLP collector endpoint |
-| `OTEL_EXPORTER_OTLP_PROTOCOL` | string | `grpc` | OTLP protocol: `grpc` or `http` |
-| `OTEL_EXPORTER_OTLP_INSECURE` | bool | `true` | Disable TLS for the OTLP exporter (intended for local dev) |
+| `OTEL_EXPORTER_OTLP_ENDPOINT` | string | `localhost:4317` | OTLP collector endpoint: `host:port`, or a URL (`http://collector:4317`, `https://…`) whose scheme decides TLS |
+| `OTEL_EXPORTER_OTLP_PROTOCOL` | string | `grpc` | Only `grpc` is supported; any other value logs a warning and exports over gRPC |
+| `OTEL_EXPORTER_OTLP_INSECURE` | bool | `true` | Disable TLS for a `host:port` endpoint (intended for local dev). Ignored for a URL endpoint: `https://` is always TLS |
 | `OTEL_EXPORTER_OTLP_HEADERS` | string | - | Comma-separated `key=value` headers for OTLP requests |
-| `OTEL_PROPAGATORS` | string | `tracecontext,baggage` | Comma-separated context propagators |
-| `OTEL_RESOURCE_ATTRIBUTES` | string | - | Comma-separated `key=value` resource attributes |
+| `OTEL_PROPAGATORS` | string | `tracecontext,baggage` | Comma-separated context propagators. `tracecontext` and `baggage` are supported; any other name is ignored with a warning |
+| `OTEL_RESOURCE_ATTRIBUTES` | string | - | Comma-separated `key=value` resource attributes, added as strings. `service.name` and `service.version` come from the keys above |
 
 ---
 
@@ -989,7 +994,7 @@ Prometheus metrics endpoint and collectors. Enable with `WithMetrics: true`.
 
 | Variable | Type | Default | Description |
 |----------|------|---------|-------------|
-| `METRICS_ENABLED` | bool | `true` | Enable metrics collection (when `WithMetrics` is set) |
+| `METRICS_ENABLED` | bool | `true` | Not implemented: `WithMetrics` alone decides |
 | `METRICS_PATH` | string | `/metrics` | HTTP path for the Prometheus endpoint |
 | `METRICS_NAMESPACE` | string | `goe` | Prometheus namespace (metric name prefix) |
 | `METRICS_SUBSYSTEM` | string | - | Optional Prometheus subsystem |
@@ -1029,11 +1034,11 @@ Liveness/readiness endpoints. Enable with `WithHealth: true`.
 
 | Variable | Type | Default | Description |
 |----------|------|---------|-------------|
-| `HEALTH_ENABLED` | bool | `true` | Enable health checks (when `WithHealth` is set) |
+| `HEALTH_ENABLED` | bool | `true` | Not implemented: `WithHealth` alone decides |
 | `HEALTH_PATH` | string | `/health` | Base path for the health endpoint |
 | `HEALTH_LIVENESS_PATH` | string | `/health/live` | Liveness probe path |
 | `HEALTH_READINESS_PATH` | string | `/health/ready` | Readiness probe path |
-| `HEALTH_TIMEOUT` | duration | `5s` | Per-check timeout |
+| `HEALTH_TIMEOUT` | duration | `5s` | Deadline for a whole probe. Checks still running when it passes are reported down (`check timed out`) and the probe answers 503. Zero or negative means `5s` |
 
 **Readiness while stopping.** Once shutdown starts, readiness answers 503 (status
 `down`, one check `shutdown`: `shutting down`) without running its checkers. A
