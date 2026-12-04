@@ -2,6 +2,7 @@ package db
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/url"
 	"strings"
@@ -41,23 +42,17 @@ func (dbm *DatabaseModule) connect(name string) (*gorm.DB, error) {
 		return nil, err
 	}
 
-	// GORM logger configuration - use Warn level to reduce verbosity
-	// Detailed SQL logs will still appear at debug level through Trace method
-	gormLogLevel := gormlogger.Silent
+	// GORM logger configuration. A failed statement is always logged, at
+	// Error. With log mode on every statement is logged: at Debug, a slow one
+	// at Warn. The GOE logger is GORM's logger itself (its Trace method does
+	// the levels); behind gormlogger.New it would only be a writer of
+	// preformatted lines, all of which arrived at one level.
+	newLogger := NewGoeGormLogger(dbm.gormLogger)
+	newLogger.level = gormlogger.Error
 	if dbm.config.GetBool(configPrefix+"LOG_MODE") || dbm.config.GetBool("DB_LOG_MODE") { // Allow global and per-connection log mode
-		gormLogLevel = gormlogger.Warn
+		newLogger.level = gormlogger.Info
 	}
-
-	newLogger := gormlogger.New(
-		// Use goe logger for gorm messages
-		NewGoeGormLogger(dbm.gormLogger),
-		gormlogger.Config{
-			SlowThreshold:             200 * time.Millisecond, // Can be made configurable
-			LogLevel:                  gormLogLevel,
-			IgnoreRecordNotFoundError: dbm.config.GetBool(configPrefix + "IGNORE_RECORD_NOT_FOUND_ERROR"), // Default false
-			Colorful:                  false,                                                              // Usually true for dev, false for prod. Let's keep it false for structured logging.
-		},
-	)
+	newLogger.ignoreRecordNotFound = dbm.config.GetBool(configPrefix + "IGNORE_RECORD_NOT_FOUND_ERROR") // Default false
 
 	gormConfig := &gorm.Config{
 		Logger: newLogger,
@@ -286,12 +281,35 @@ func pgQuote(v string) string {
 
 // --- GORM Logger Wrapper ---
 
+// gormSlowThreshold is the duration from which a statement counts as slow.
+const gormSlowThreshold = 200 * time.Millisecond // Can be made configurable
+
 // GoeGormLogger wraps goe.Logger to be used as a gorm.logger.Interface
 // All GORM logs are converted to use GOE's structured logging format with "module": "gorm"
+//
+// What it logs follows GORM's log level, set with LogMode:
+//
+//   - Silent: nothing
+//   - Error: failed statements, at Error
+//   - Warn: also slow statements, at Warn
+//   - Info: also every other statement, at Debug
+//
+// A statement that found no record (gorm.ErrRecordNotFound) is not a failed
+// statement: it is logged like a successful one. NewGoeGormLogger starts at
+// Info; the SQL module uses Info with DB_LOG_MODE and Error without it.
 type GoeGormLogger struct {
 	goeLogger contract.Logger
+	level     gormlogger.LogLevel
+
+	// ignoreRecordNotFound leaves a statement that found no record out of the
+	// Debug log as well (DB_IGNORE_RECORD_NOT_FOUND_ERROR).
+	ignoreRecordNotFound bool
 }
 
+// Printf makes the logger usable as the writer of a gormlogger.New logger,
+// which hands it preformatted lines: slow statements go to Warn and everything
+// else, failed statements included, to Debug. Used as the logger itself
+// (gorm.Config.Logger), statements arrive through Trace instead.
 func (l *GoeGormLogger) Printf(s string, i ...any) {
 	var message string
 	if i != nil {
@@ -310,84 +328,89 @@ func (l *GoeGormLogger) Printf(s string, i ...any) {
 	l.goeLogger.Debug("GORM log", "message", message)
 }
 
-// NewGoeGormLogger creates a new GoeGormLogger
+// NewGoeGormLogger creates a new GoeGormLogger that logs every statement
+// (GORM's Info level). Use LogMode for another level.
 func NewGoeGormLogger(logger contract.Logger) *GoeGormLogger {
-	return &GoeGormLogger{goeLogger: logger}
+	return &GoeGormLogger{goeLogger: logger, level: gormlogger.Info}
 }
 
-// LogMode sets log level (not directly used here as GORM's own config controls it)
+// LogMode returns a logger with the given GORM log level. GORM calls it
+// itself: db.Debug() asks for Info for one chain of calls.
 func (l *GoeGormLogger) LogMode(level gormlogger.LogLevel) gormlogger.Interface {
-	// GORM will pass its configured level. We can create a new logger if we want to respect it,
-	// but for now, our goeLogger's level is independent.
-	return l
+	clone := *l
+	clone.level = level
+	return &clone
 }
 
 // Info prints info messages (GORM "info" is per-op detail -> Debug here).
+// GORM passes a format and its arguments.
 func (l *GoeGormLogger) Info(ctx context.Context, msg string, data ...any) {
-	l.goeLogger.Debug(msg, convertGormLogDataToArgs(data)...)
+	if l.level >= gormlogger.Info {
+		l.goeLogger.Debug(formatGormMessage(msg, data))
+	}
 }
 
 // Warn prints warning messages
 func (l *GoeGormLogger) Warn(ctx context.Context, msg string, data ...any) {
-	l.goeLogger.Warn(msg, convertGormLogDataToArgs(data)...)
+	if l.level >= gormlogger.Warn {
+		l.goeLogger.Warn(formatGormMessage(msg, data))
+	}
 }
 
 // Error prints error messages
 func (l *GoeGormLogger) Error(ctx context.Context, msg string, data ...any) {
-	l.goeLogger.Error(msg, convertGormLogDataToArgs(data)...)
+	if l.level >= gormlogger.Error {
+		l.goeLogger.Error(formatGormMessage(msg, data))
+	}
 }
 
 // Trace prints SQL query execution information
 func (l *GoeGormLogger) Trace(ctx context.Context, begin time.Time, fc func() (sql string, rowsAffected int64), err error) {
-	elapsed := time.Since(begin)
-	sql, rows := fc()
-	elapsedMs := float64(elapsed.Nanoseconds()) / 1e6
+	if l.level <= gormlogger.Silent {
+		return
+	}
 
-	if err != nil && err != gorm.ErrRecordNotFound { // Don't log RecordNotFound as an error from Trace, GORM handles it.
+	elapsed := time.Since(begin)
+	elapsedMs := fmt.Sprintf("%.3f", float64(elapsed.Nanoseconds())/1e6)
+	notFound := errors.Is(err, gorm.ErrRecordNotFound) // an answer, not a failure
+
+	switch {
+	case err != nil && !notFound:
+		sql, rows := fc()
 		l.goeLogger.Error("GORM SQL error",
-			"elapsed_ms", fmt.Sprintf("%.3f", elapsedMs),
+			"elapsed_ms", elapsedMs,
 			"sql", sql,
 			"rows", rows,
 			"error", err.Error(),
 		)
-		return
-	}
 
 	// Slow queries at Warn so they are visible at the default level.
-	slowThreshold := 200 * time.Millisecond
-	if elapsed > slowThreshold {
+	case elapsed > gormSlowThreshold && l.level >= gormlogger.Warn:
+		sql, rows := fc()
 		l.goeLogger.Warn("GORM slow query",
-			"elapsed_ms", fmt.Sprintf("%.3f", elapsedMs),
+			"elapsed_ms", elapsedMs,
 			"sql", sql,
 			"rows", rows,
 		)
-		return
-	}
 
 	// Regular queries are per-op detail.
-	l.goeLogger.Debug("GORM SQL query",
-		"elapsed_ms", fmt.Sprintf("%.3f", elapsedMs),
-		"sql", sql,
-		"rows", rows,
-	)
+	case l.level >= gormlogger.Info && !(notFound && l.ignoreRecordNotFound):
+		sql, rows := fc()
+		l.goeLogger.Debug("GORM SQL query",
+			"elapsed_ms", elapsedMs,
+			"sql", sql,
+			"rows", rows,
+		)
+	}
 }
 
-// convertGormLogDataToArgs converts GORM's variadic data to key-value pairs
-func convertGormLogDataToArgs(data []any) []any {
-	args := make([]any, 0, len(data))
-	for i := 0; i < len(data); i += 2 {
-		key, ok := data[i].(string)
-		if !ok {
-			continue // Should not happen with GORM's internal logging format
-		}
-		args = append(args, key)
-		if i+1 < len(data) {
-			args = append(args, data[i+1])
-		} else {
-			args = append(args, nil)
-		}
+// formatGormMessage renders one of GORM's own messages, which arrive as a
+// format and its arguments and often end in a newline.
+func formatGormMessage(msg string, data []any) string {
+	if len(data) > 0 {
+		msg = fmt.Sprintf(msg, data...)
 	}
-	return args
+	return strings.TrimSpace(msg)
 }
 
 // Update DatabaseModule's OnStart to use the connect method

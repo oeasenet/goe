@@ -12,6 +12,7 @@ import (
 	"go.oease.dev/goe/v2/contract"
 	"go.uber.org/zap"
 	"gorm.io/gorm"
+	gormlogger "gorm.io/gorm/logger"
 )
 
 // MockConfig implements contract.Config for testing
@@ -569,11 +570,12 @@ func TestGoeGormLogger(t *testing.T) {
 		logger.AssertExpectations(t)
 	})
 
+	// GORM passes its messages as a format and its arguments.
 	t.Run("Info", func(t *testing.T) {
 		logger.On("Debug", "test info", mock.Anything).Return()
 
 		ctx := context.Background()
-		gormLogger.Info(ctx, "test info", "key", "value")
+		gormLogger.Info(ctx, "test %s", "info")
 
 		logger.AssertExpectations(t)
 	})
@@ -582,7 +584,7 @@ func TestGoeGormLogger(t *testing.T) {
 		logger.On("Warn", "test warn", mock.Anything).Return()
 
 		ctx := context.Background()
-		gormLogger.Warn(ctx, "test warn", "key", "value")
+		gormLogger.Warn(ctx, "test %s", "warn")
 
 		logger.AssertExpectations(t)
 	})
@@ -591,15 +593,16 @@ func TestGoeGormLogger(t *testing.T) {
 		logger.On("Error", "test error", mock.Anything).Return()
 
 		ctx := context.Background()
-		gormLogger.Error(ctx, "test error", "key", "value")
+		gormLogger.Error(ctx, "test %s", "error")
 
 		logger.AssertExpectations(t)
 	})
 
 	t.Run("LogMode", func(t *testing.T) {
-		result := gormLogger.LogMode(1)
+		result := gormLogger.LogMode(gormlogger.Silent)
 		assert.NotNil(t, result)
-		assert.Equal(t, gormLogger, result)
+		assert.NotSame(t, gormLogger, result, "LogMode returns a logger of its own and leaves the receiver alone")
+		assert.Equal(t, gormLogger, gormLogger.LogMode(gormlogger.Info), "a new logger logs everything, GORM's Info level")
 	})
 
 	t.Run("Trace", func(t *testing.T) {
