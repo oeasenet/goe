@@ -495,6 +495,51 @@ func TestCache_Flush(t *testing.T) {
 	})
 }
 
+// prefixResettingStore is a store that can delete by prefix, as the redis
+// store does. It records what Flush asked of it.
+type prefixResettingStore struct {
+	inMemoryStore
+	resets        int
+	prefixResets  int
+	prefixFlushed string
+}
+
+func (s *prefixResettingStore) Reset() error {
+	s.resets++
+	return nil
+}
+
+func (s *prefixResettingStore) resetPrefix(prefix string) error {
+	s.prefixResets++
+	s.prefixFlushed = prefix
+	return nil
+}
+
+// TestCache_Flush_ScopedToThePrefix: a cache with a prefix owns only the keys
+// under it, so on a store that can delete by prefix Flush must do exactly
+// that and never reach for Reset, which empties the whole backend.
+func TestCache_Flush_ScopedToThePrefix(t *testing.T) {
+	t.Run("prefix set and the store can delete by prefix", func(t *testing.T) {
+		store := &prefixResettingStore{}
+		c := New(store, "myapp", 0)
+
+		require.NoError(t, c.Flush())
+		assert.Zero(t, store.resets, "Reset would delete keys the cache does not own")
+		assert.Equal(t, 1, store.prefixResets)
+		assert.Equal(t, "myapp:", store.prefixFlushed,
+			"the prefix every key of this cache starts with, separator included")
+	})
+
+	t.Run("no prefix: the cache owns the whole store", func(t *testing.T) {
+		store := &prefixResettingStore{}
+		c := New(store, "", 0)
+
+		require.NoError(t, c.Flush())
+		assert.Equal(t, 1, store.resets)
+		assert.Zero(t, store.prefixResets)
+	})
+}
+
 func TestCache_Has(t *testing.T) {
 	t.Run("key exists", func(t *testing.T) {
 		store := &MockCacheStore{}

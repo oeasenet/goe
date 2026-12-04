@@ -42,6 +42,27 @@
 // happens to an existing key's expiration depends on the driver — see
 // Atomicity below.
 //
+// # Flush and the key prefix
+//
+// Every key is stored as "<prefix>:<key>". The prefix is CACHE_PREFIX, or
+// APP_NAME when that is not set; when neither is set there is no prefix and
+// keys are stored as given.
+//
+// Flush deletes what the cache owns. With a prefix on the redis driver that
+// is the keys under the prefix and nothing else: they are found with SCAN and
+// removed with UNLINK, so job queues, locks and anything else in the same
+// database stay. Without a prefix the cache cannot tell its keys from anybody
+// else's, and Flush resets the whole store — on redis that is FLUSHDB on the
+// selected database. An application that shares one Redis database between
+// the cache and the job or lock modules should therefore set CACHE_PREFIX or
+// APP_NAME, and should not choose a prefix that other keys start with: the
+// job module's keys begin with "goe:job:" and the lock module's with "lock:"
+// by default. The embedded drivers (memory, badger, bbolt) are private to the
+// process, and Flush always resets them.
+//
+// CACHE_REDIS_RESET is a different switch: it runs FLUSHDB once, when the
+// store connects.
+//
 // # Typed access
 //
 // Package-level generics remove the pointer dance of the contract.Cache

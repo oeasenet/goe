@@ -103,6 +103,24 @@ func TestBuildRedisConfig_InvalidURLPassedThrough(t *testing.T) {
 	assert.Equal(t, "redis://not a url::", rc.URL)
 }
 
+func TestEscapeGlob(t *testing.T) {
+	// The pattern Flush scans with is built from the cache prefix, which is
+	// free text. Each of these would otherwise widen or break the match.
+	cases := map[string]string{
+		"myapp":          "myapp",
+		"My Application": "My Application",
+		"app*":           `app\*`,
+		"app?":           `app\?`,
+		"app[1]":         `app\[1\]`,
+		`app\v2`:         `app\\v2`,
+		"a:b-c^d":        "a:b-c^d",
+		"":               "",
+	}
+	for in, want := range cases {
+		assert.Equal(t, want, escapeGlob(in), "escapeGlob(%q)", in)
+	}
+}
+
 func TestRedisFactory_InvalidURLIsError(t *testing.T) {
 	// The storage package panics when it cannot build its client; the factory
 	// converts that into a labeled error instead of a raw panic. go-redis

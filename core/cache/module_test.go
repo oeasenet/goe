@@ -37,6 +37,16 @@ func TestModuleProvide(t *testing.T) {
 		assert.Equal(t, "v", out)
 	})
 
+	t.Run("neither CACHE_PREFIX nor APP_NAME: no prefix", func(t *testing.T) {
+		// This is the configuration in which Flush still resets the whole
+		// store: with no prefix there is nothing to tell the cache's keys
+		// from anybody else's.
+		t.Setenv("APP_NAME", "")
+		t.Setenv("CACHE_PREFIX", "")
+		m := newTestModule(t, nil)
+		assert.Empty(t, m.Provide().GetPrefix())
+	})
+
 	t.Run("Provide returns the same instance", func(t *testing.T) {
 		m := newTestModule(t, nil)
 		assert.Same(t, m.Provide(), m.Provide())

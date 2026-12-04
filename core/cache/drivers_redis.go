@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"net/url"
+	"strings"
 	"time"
 
 	"github.com/gofiber/storage/redis/v3"
@@ -50,6 +51,85 @@ func (s *redisStore) GetDelete(key string) ([]byte, error) {
 		return nil, nil
 	}
 	return data, err
+}
+
+var _ prefixResetter = (*redisStore)(nil)
+
+// resetPrefixBatch is the SCAN page size hint and so the number of keys one
+// UNLINK round removes.
+const resetPrefixBatch = 1000
+
+// resetPrefix deletes every key that starts with prefix, and no other. It is
+// what Cache.Flush uses on a cache that has a key prefix: Reset is FLUSHDB,
+// which would also delete whatever shares the database — by default the job
+// queues and the locks.
+//
+// The keys are found with SCAN and removed with UNLINK, page by page, so the
+// server is never blocked the way KEYS or one large DEL would block it. Keys
+// written under the prefix while the scan runs may or may not be removed.
+// On a cluster every master is scanned, since SCAN only sees the node it is
+// sent to.
+func (s *redisStore) resetPrefix(prefix string) error {
+	ctx := context.Background()
+	pattern := escapeGlob(prefix) + "*"
+
+	if cluster, ok := s.Conn().(*goredis.ClusterClient); ok {
+		return cluster.ForEachMaster(ctx, func(ctx context.Context, shard *goredis.Client) error {
+			return unlinkMatching(ctx, shard, pattern, func(ctx context.Context, keys []string) error {
+				// One UNLINK per key: the keys of a page live in different
+				// hash slots, and a multi-key command across slots is
+				// refused with CROSSSLOT even when one node owns them all.
+				_, err := shard.Pipelined(ctx, func(pipe goredis.Pipeliner) error {
+					for _, key := range keys {
+						pipe.Unlink(ctx, key)
+					}
+					return nil
+				})
+				return err
+			})
+		})
+	}
+
+	return unlinkMatching(ctx, s.Conn(), pattern, func(ctx context.Context, keys []string) error {
+		return s.Conn().Unlink(ctx, keys...).Err()
+	})
+}
+
+// unlinkMatching walks one node's keyspace and hands every page of keys that
+// match pattern to unlink.
+func unlinkMatching(ctx context.Context, node goredis.Cmdable, pattern string, unlink func(context.Context, []string) error) error {
+	var cursor uint64
+	for {
+		keys, next, err := node.Scan(ctx, cursor, pattern, resetPrefixBatch).Result()
+		if err != nil {
+			return err
+		}
+		if len(keys) > 0 {
+			if err := unlink(ctx, keys); err != nil {
+				return err
+			}
+		}
+		if next == 0 {
+			return nil
+		}
+		cursor = next
+	}
+}
+
+// escapeGlob returns s with every character that is special in a Redis glob
+// pattern escaped, so that it matches itself. A cache prefix is free text —
+// it defaults to the application's name — and must never widen the pattern.
+func escapeGlob(s string) string {
+	var b strings.Builder
+	b.Grow(len(s))
+	for i := 0; i < len(s); i++ {
+		switch s[i] {
+		case '*', '?', '[', ']', '\\':
+			b.WriteByte('\\')
+		}
+		b.WriteByte(s[i])
+	}
+	return b.String()
 }
 
 // buildRedisConfig maps CACHE_REDIS_* configuration onto the Fiber Redis

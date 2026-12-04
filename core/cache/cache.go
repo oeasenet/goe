@@ -225,10 +225,32 @@ func (c *cache) Forget(key string) error {
 	return c.store.Delete(c.prefixKey(key))
 }
 
-// Flush removes all values from cache
+// prefixResetter is an optional capability of a store whose backend is shared
+// with other data: it deletes the keys that start with prefix and nothing
+// else. The builtin redis store implements it.
+type prefixResetter interface {
+	resetPrefix(prefix string) error
+}
+
+// Flush removes all values from cache.
+//
+// A cache with a key prefix owns only the keys under that prefix. On a store
+// that can delete by prefix — the redis driver — Flush deletes exactly those
+// and leaves the rest of the backend alone. Without a prefix, and on every
+// other store, the cache is taken to own the whole store and Flush resets it:
+// on redis that is FLUSHDB, which empties the selected database, whatever
+// else it holds.
 func (c *cache) Flush() error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
+
+	if c.prefix != "" {
+		if scoped, ok := c.store.(prefixResetter); ok {
+			// prefixKey("") is the prefix as every key carries it,
+			// separator included.
+			return scoped.resetPrefix(c.prefixKey(""))
+		}
+	}
 
 	return c.store.Reset()
 }

@@ -61,6 +61,80 @@ func envOr(key, fallback string) string {
 	return fallback
 }
 
+// TestRedisCacheFlushKeepsOtherKeys guards the keys the cache does not own.
+// Flush called the store's Reset, which on the redis driver is FLUSHDB: it
+// emptied the whole database. The job and lock modules default to the same
+// server and database, so one goe.Cache().Flush() deleted the job queues and
+// every held lock along with the cache.
+func TestRedisCacheFlushKeepsOtherKeys(t *testing.T) {
+	requireRedis(t)
+
+	host, portStr, err := net.SplitHostPort(testRedisAddr)
+	require.NoError(t, err)
+	port, err := strconv.Atoi(portStr)
+	require.NoError(t, err)
+
+	cfg := config.NewModule()
+	cfg.Provide().Set("CACHE_REDIS_HOST", host)
+	cfg.Provide().Set("CACHE_REDIS_PORT", port)
+	cfg.Provide().Set("CACHE_REDIS_DATABASE", 14)
+
+	store, err := RedisStoreFactory(cfg.Provide())
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = store.Close() })
+
+	verify := goredis.NewClient(&goredis.Options{Addr: testRedisAddr, DB: 14})
+	t.Cleanup(func() { _ = verify.Close() })
+	ctx := context.Background()
+
+	// Every glob character Redis knows, so the test also proves the prefix
+	// is matched literally and not as a pattern.
+	const prefix = `flushtest[a-z]*?\app`
+	c := New(store, prefix, 0)
+
+	// More keys than one SCAN page returns.
+	const cached = 2500
+	cacheKeys := make([]string, cached)
+	for i := range cached {
+		key := "item:" + strconv.Itoa(i)
+		cacheKeys[i] = prefix + ":" + key
+		require.NoError(t, c.Set(key, i, time.Minute))
+	}
+
+	neighbours := []string{
+		// What the job and lock modules keep next to the cache.
+		"flushtest-neighbour:goe:job:queue:default",
+		"flushtest-neighbour:lock:invoice-42",
+		// Starts with the prefix, but is another application's key.
+		prefix + "-other:item:1",
+		// What the prefix would match if it were read as a glob pattern.
+		"flushtestqzzZapp:item:1",
+	}
+	for _, key := range neighbours {
+		require.NoError(t, verify.Set(ctx, key, "keep", time.Minute).Err())
+	}
+	t.Cleanup(func() {
+		_ = verify.Del(ctx, neighbours...).Err()
+		_ = verify.Del(ctx, cacheKeys...).Err()
+	})
+
+	stored, err := verify.Exists(ctx, cacheKeys...).Result()
+	require.NoError(t, err)
+	require.Equal(t, int64(cached), stored, "the cache keys must be where the test expects them")
+
+	require.NoError(t, c.Flush())
+
+	remaining, err := verify.Exists(ctx, cacheKeys...).Result()
+	require.NoError(t, err)
+	assert.Zero(t, remaining, "Flush must delete every key under the cache prefix")
+
+	for _, key := range neighbours {
+		exists, err := verify.Exists(ctx, key).Result()
+		require.NoError(t, err)
+		assert.Equal(t, int64(1), exists, "Flush must not delete %q: it is not a cache key", key)
+	}
+}
+
 func TestRedisStoreNativeAtomicOps(t *testing.T) {
 	requireRedis(t)
 
