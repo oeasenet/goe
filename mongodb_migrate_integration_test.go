@@ -4,6 +4,7 @@ package goe
 
 import (
 	"context"
+	"os"
 	"testing"
 	"time"
 
@@ -13,6 +14,15 @@ import (
 	"go.mongodb.org/mongo-driver/v2/mongo"
 	"go.oease.dev/goe/v2/core/mongodb/migrate"
 )
+
+// integrationMongoURI is the MongoDB these tests use: the test stack's
+// (make test_services_up), or the one GOE_TEST_MONGO_URI names.
+func integrationMongoURI() string {
+	if uri := os.Getenv("GOE_TEST_MONGO_URI"); uri != "" {
+		return uri
+	}
+	return "mongodb://localhost:27017/?replicaSet=rs0&directConnection=true"
+}
 
 // TestMongoDBMigrate_Integration tests the full goe.New() flow with WithMongoDB
 // and WithMigrate enabled. This was the bug scenario: migrate.NewModule() called
@@ -42,7 +52,7 @@ func TestMongoDBMigrate_Integration(t *testing.T) {
 			WithMongoDB: true,
 			WithMigrate: true,
 			ConfigOverrides: map[string]any{
-				"MONGO_URI":            "mongodb://localhost:27017/?replicaSet=rs0&directConnection=true",
+				"MONGO_URI":            integrationMongoURI(),
 				"MONGO_DB_NAME":        "goe_e2e_migrate_test",
 				"MONGODB_MIGRATE_AUTO": true,
 			},
@@ -145,7 +155,7 @@ func TestMongoDBMigrate_Integration(t *testing.T) {
 			WithMongoDB: true,
 			WithMigrate: true,
 			ConfigOverrides: map[string]any{
-				"MONGO_URI":            "mongodb://localhost:27017/?replicaSet=rs0&directConnection=true",
+				"MONGO_URI":            integrationMongoURI(),
 				"MONGO_DB_NAME":        "goe_e2e_migrate_test2",
 				"MONGODB_MIGRATE_AUTO": true,
 			},
