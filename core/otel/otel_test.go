@@ -2,12 +2,14 @@ package otel
 
 import (
 	"context"
+	"fmt"
 	"testing"
 	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.oease.dev/goe/v2/contract"
+	goeconfig "go.oease.dev/goe/v2/core/config"
 	"go.uber.org/zap"
 )
 
@@ -322,6 +324,40 @@ func TestConfig_TraceSamplerArg(t *testing.T) {
 	cfg.values["OTEL_TRACES_SAMPLER_ARG"] = 0.5
 	config2 := NewConfig(cfg)
 	assert.Equal(t, 0.5, config2.TraceSamplerArg())
+}
+
+// An explicit zero means "sample nothing"; only a value that is missing or is
+// no ratio falls back to the default.
+func TestConfig_TraceSamplerArg_HonoursAnExplicitZero(t *testing.T) {
+	tests := []struct {
+		name  string
+		value any
+		want  float64
+	}{
+		{"zero", "0", 0},
+		{"zero with decimals", "0.0", 0},
+		{"zero as a number", 0.0, 0},
+		{"zero as an integer", 0, 0},
+		{"a ratio", "0.25", 0.25},
+		{"one", "1", 1},
+		{"empty", "", 0.1},
+		{"not a number", "none", 0.1},
+		{"negative", "-0.5", 0.1},
+		{"not a number at all", "NaN", 0.1},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			// The real config, which holds environment values as strings.
+			cfg := goeconfig.New()
+			cfg.Set("OTEL_TRACES_SAMPLER", "traceidratio")
+			cfg.Set("OTEL_TRACES_SAMPLER_ARG", tt.value)
+			config := NewConfig(cfg)
+
+			assert.Equal(t, tt.want, config.TraceSamplerArg())
+			assert.Equal(t, fmt.Sprintf("TraceIDRatioBased{%g}", tt.want), createSampler(config).Description())
+		})
+	}
 }
 
 func TestConfig_ExporterType(t *testing.T) {

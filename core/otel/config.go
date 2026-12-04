@@ -1,6 +1,9 @@
 package otel
 
 import (
+	"fmt"
+	"math"
+	"strconv"
 	"strings"
 
 	"go.oease.dev/goe/v2/contract"
@@ -74,13 +77,33 @@ func (c *Config) TraceSampler() string {
 	return sampler
 }
 
-// TraceSamplerArg returns the argument for ratio-based samplers
+// TraceSamplerArg returns the argument for ratio-based samplers: the ratio in
+// OTEL_TRACES_SAMPLER_ARG, where an explicit 0 samples nothing, or 0.1 when
+// it is unset, empty, negative or not a number.
 func (c *Config) TraceSamplerArg() float64 {
+	const defaultRatio = 0.1 // 10% sampling
+
 	arg := c.config.GetFloat64("OTEL_TRACES_SAMPLER_ARG")
-	if arg <= 0 {
-		return 0.1 // Default 10% sampling
+	if arg < 0 || math.IsNaN(arg) {
+		return defaultRatio
+	}
+	// GetFloat64 also reads zero for a value that is missing or does not
+	// parse; only a zero that was written means "sample nothing".
+	if arg == 0 && !c.isWrittenZero("OTEL_TRACES_SAMPLER_ARG") {
+		return defaultRatio
 	}
 	return arg
+}
+
+// isWrittenZero reports whether key holds a value that is the number zero,
+// as text or as a number.
+func (c *Config) isWrittenZero(key string) bool {
+	val := c.config.Get(key)
+	if val == nil {
+		return false
+	}
+	f, err := strconv.ParseFloat(fmt.Sprint(val), 64)
+	return err == nil && f == 0
 }
 
 // ExporterType returns the exporter type (otlp, stdout, none)
