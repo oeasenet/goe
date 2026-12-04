@@ -38,6 +38,11 @@ var (
 	// ErrInvalidVersion indicates that an invalid version number was provided
 	ErrInvalidVersion = errors.New("invalid migration version")
 
+	// ErrIrreversibleMigration indicates that an applied migration cannot be
+	// rolled back: it has no down function, or it is not registered (the error
+	// then wraps ErrMigrationNotFound as well). A rollback stops at it.
+	ErrIrreversibleMigration = errors.New("migration cannot be rolled back")
+
 	// ErrTransactionNotSupported indicates that transactions are not available
 	ErrTransactionNotSupported = errors.New("transactions not supported (requires replica set)")
 )

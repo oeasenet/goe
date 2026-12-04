@@ -133,12 +133,8 @@ func (m *Migrator) upTo(ctx context.Context, targetVersion int64) (*MigrationRes
 	defer release()
 
 	// Check for dirty state
-	dirty, err := m.state.GetDirty(ctx)
-	if err != nil {
+	if err := m.dirtyState(ctx); err != nil {
 		return nil, err
-	}
-	if dirty != nil {
-		return nil, NewDirtyStateError(dirty.Version, dirty.Name, dirty.Error, dirty.AppliedAt.Format(time.RFC3339))
 	}
 
 	// Get applied versions
@@ -208,7 +204,12 @@ func (m *Migrator) upTo(ctx context.Context, targetVersion int64) (*MigrationRes
 	return result, nil
 }
 
-// Down rolls back N migrations
+// Down rolls back the newest N applied migrations, newest first.
+//
+// It stops with an error wrapping ErrIrreversibleMigration at the first of
+// them that cannot be rolled back, because it has no down function or is not
+// registered, and rolls back nothing older: the result lists what was rolled
+// back before the stop. Like Up, it refuses to run while the state is dirty.
 func (m *Migrator) Down(ctx context.Context, steps int) (*MigrationResult, error) {
 	if steps <= 0 {
 		steps = 1
@@ -223,6 +224,11 @@ func (m *Migrator) Down(ctx context.Context, steps int) (*MigrationResult, error
 		return nil, err
 	}
 	defer release()
+
+	// Check for dirty state
+	if err := m.dirtyState(ctx); err != nil {
+		return nil, err
+	}
 
 	// Get applied migrations in reverse order
 	applied, err := m.state.GetApplied(ctx)
@@ -248,18 +254,9 @@ func (m *Migrator) Down(ctx context.Context, steps int) (*MigrationResult, error
 	toRollback := applied[:steps]
 
 	for _, record := range toRollback {
-		mig, err := GetMigration(record.Version)
+		mig, err := reversible(record)
 		if err != nil {
-			// Migration not found in registry, skip
-			m.log("Migration not found in registry, skipping", "version", record.Version)
-			result.Skipped = append(result.Skipped, record.Version)
-			continue
-		}
-
-		if !mig.HasDown() {
-			m.log("Migration has no down function, skipping", "version", mig.Version, "name", mig.Name)
-			result.Skipped = append(result.Skipped, mig.Version)
-			continue
+			return result, err
 		}
 
 		if err := m.lockLostBefore(mig.Version, mig.Name); err != nil {
@@ -285,7 +282,10 @@ func (m *Migrator) Down(ctx context.Context, steps int) (*MigrationResult, error
 	return result, nil
 }
 
-// DownTo rolls back to a specific version (exclusive - the target version remains applied)
+// DownTo rolls back to a specific version (exclusive - the target version remains applied).
+//
+// It stops at a migration that cannot be rolled back and refuses a dirty
+// state, as Down does.
 func (m *Migrator) DownTo(ctx context.Context, version int64) (*MigrationResult, error) {
 	start := time.Now()
 	result := &MigrationResult{DryRun: m.dryRun}
@@ -296,6 +296,11 @@ func (m *Migrator) DownTo(ctx context.Context, version int64) (*MigrationResult,
 		return nil, err
 	}
 	defer release()
+
+	// Check for dirty state
+	if err := m.dirtyState(ctx); err != nil {
+		return nil, err
+	}
 
 	// Get applied migrations in reverse order
 	applied, err := m.state.GetApplied(ctx)
@@ -313,16 +318,9 @@ func (m *Migrator) DownTo(ctx context.Context, version int64) (*MigrationResult,
 			break
 		}
 
-		mig, err := GetMigration(record.Version)
+		mig, err := reversible(record)
 		if err != nil {
-			result.Skipped = append(result.Skipped, record.Version)
-			continue
-		}
-
-		if !mig.HasDown() {
-			m.log("Migration has no down function, skipping", "version", mig.Version, "name", mig.Name)
-			result.Skipped = append(result.Skipped, mig.Version)
-			continue
+			return result, err
 		}
 
 		if err := m.lockLostBefore(mig.Version, mig.Name); err != nil {
@@ -347,7 +345,8 @@ func (m *Migrator) DownTo(ctx context.Context, version int64) (*MigrationResult,
 	return result, nil
 }
 
-// Reset rolls back all applied migrations
+// Reset rolls back all applied migrations. It is DownTo(ctx, 0) and stops
+// where DownTo stops.
 func (m *Migrator) Reset(ctx context.Context) (*MigrationResult, error) {
 	return m.DownTo(ctx, 0)
 }
@@ -562,6 +561,38 @@ func (m *Migrator) markFailed(ctx context.Context, mig *Migration, cause error, 
 		m.logError("Failed to record migration as failed",
 			"version", mig.Version, "name", mig.Name, "error", err)
 	}
+}
+
+// dirtyState returns a DirtyStateError when a failed migration is on record.
+func (m *Migrator) dirtyState(ctx context.Context) error {
+	dirty, err := m.state.GetDirty(ctx)
+	if err != nil {
+		return err
+	}
+	if dirty != nil {
+		return NewDirtyStateError(dirty.Version, dirty.Name, dirty.Error, dirty.AppliedAt.Format(time.RFC3339))
+	}
+	return nil
+}
+
+// reversible returns the registered migration that rolls the applied record
+// back, or an error wrapping ErrIrreversibleMigration when there is none: the
+// migration is not registered, or it has no down function. A rollback must
+// stop there. Stepping over it would undo older migrations underneath one that
+// is still applied.
+func reversible(record MigrationRecord) (*Migration, error) {
+	mig, err := GetMigration(record.Version)
+	if err != nil {
+		return nil, NewMigrationError(record.Version, record.Name, DirectionDown,
+			fmt.Errorf("%w: %w", ErrIrreversibleMigration, err))
+	}
+
+	if !mig.HasDown() {
+		return nil, NewMigrationError(mig.Version, mig.Name, DirectionDown,
+			fmt.Errorf("%w: it has no down function", ErrIrreversibleMigration))
+	}
+
+	return mig, nil
 }
 
 // lockLostBefore returns an error when the lock is no longer held and the

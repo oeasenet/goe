@@ -663,14 +663,19 @@ func TestIntegration_MigrationWithoutDown(t *testing.T) {
 	migrator.Init(ctx)
 	migrator.Up(ctx)
 
-	// Rollback should skip this migration
+	// Rollback stops at this migration: there is nothing it can do
 	result, err := migrator.Down(ctx, 1)
-	if err != nil {
-		t.Fatalf("Failed: %v", err)
+	if !errors.Is(err, ErrIrreversibleMigration) {
+		t.Fatalf("Expected ErrIrreversibleMigration, got %v", err)
 	}
 
-	if len(result.Skipped) != 1 {
-		t.Errorf("Expected 1 skipped, got %d", len(result.Skipped))
+	if len(result.RolledBack) != 0 {
+		t.Errorf("Expected nothing rolled back, got %v", result.RolledBack)
+	}
+
+	version, _ := migrator.Version(ctx)
+	if version != 1 {
+		t.Errorf("Expected version 1 to stay applied, got %d", version)
 	}
 }
 

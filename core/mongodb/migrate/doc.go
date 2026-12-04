@@ -155,6 +155,11 @@
 //	Version(ctx)        // Get current version
 //	DryRun(ctx)         // Preview without applying
 //
+// A rollback (Down, DownTo, Reset, the first half of Redo) goes newest first
+// and stops with ErrIrreversibleMigration at the first applied migration that
+// has no Down function or is not registered: nothing older is rolled back
+// underneath it. Like Up, a rollback refuses to run while the state is dirty.
+//
 // # Safety Features
 //
 //   - Distributed Locking: a lock document kept alive by a heartbeat; a run
@@ -174,6 +179,7 @@
 //	ErrDirtyState            // Database in dirty state
 //	ErrLockAcquisitionFailed // Failed to acquire lock
 //	ErrLockLost              // Lock was lost
+//	ErrIrreversibleMigration // Applied migration cannot be rolled back
 //	ErrChecksumMismatch      // Checksum mismatch
 //	ErrMigrationTimeout      // Migration timed out
 //
