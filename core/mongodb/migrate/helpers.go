@@ -2,6 +2,7 @@ package migrate
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"time"
 
@@ -175,18 +176,41 @@ func CreateTTLIndex(collection, field string, expireAfter time.Duration, opts ..
 	return CreateIndex(collection, field, append([]IndexOption{ExpireAfter(expireAfter)}, opts...)...)
 }
 
-// DropIndex returns a MigrationFunc that drops an index by name
+// Server error codes that say the index to drop is not there.
+const (
+	// codeNamespaceNotFound is the server's NamespaceNotFound: the collection
+	// does not exist.
+	codeNamespaceNotFound = 26
+
+	// codeIndexNotFound is the server's IndexNotFound: the collection has no
+	// index of that name.
+	codeIndexNotFound = 27
+)
+
+// DropIndex returns a MigrationFunc that drops an index by name.
+//
+// It is idempotent: an index that does not exist, or whose collection does not
+// exist, is not an error. Every other failure is returned (an authorization
+// error, a timeout, an unreachable server), because the index is then still
+// there and the migration must not be recorded as applied.
 func DropIndex(collection, indexName string) MigrationFunc {
 	return func(ctx context.Context, db *mongo.Database) error {
 		err := db.Collection(collection).Indexes().DropOne(ctx, indexName)
-		if err != nil {
-			// Ignore "index not found" errors for idempotency
-			if mongo.IsNetworkError(err) {
-				return err
-			}
+		if err != nil && !isIndexNotFound(err) {
+			return err
 		}
 		return nil
 	}
+}
+
+// isIndexNotFound reports whether the server answered that the index, or its
+// collection, does not exist.
+func isIndexNotFound(err error) bool {
+	var serverErr mongo.ServerError
+	if !errors.As(err, &serverErr) {
+		return false
+	}
+	return serverErr.HasErrorCode(codeIndexNotFound) || serverErr.HasErrorCode(codeNamespaceNotFound)
 }
 
 // --- Collection Operations ---
@@ -209,11 +233,13 @@ func DropCollection(name string) MigrationFunc {
 	}
 }
 
-// RenameCollection returns a MigrationFunc that renames a collection
+// RenameCollection returns a MigrationFunc that renames a collection within
+// the migration's database.
 func RenameCollection(oldName, newName string) MigrationFunc {
 	return func(ctx context.Context, db *mongo.Database) error {
-		// MongoDB rename is done via admin command
-		result := db.RunCommand(ctx, bson.D{
+		// renameCollection takes full namespaces and the server accepts it on
+		// the admin database only.
+		result := db.Client().Database("admin").RunCommand(ctx, bson.D{
 			{Key: "renameCollection", Value: db.Name() + "." + oldName},
 			{Key: "to", Value: db.Name() + "." + newName},
 		})
