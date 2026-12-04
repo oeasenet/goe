@@ -1,9 +1,13 @@
 package otel
 
 import (
+	"strconv"
+
 	"github.com/gofiber/fiber/v3"
+	goehttp "go.oease.dev/goe/v2/core/http"
 	"go.opentelemetry.io/otel"
 	"go.opentelemetry.io/otel/attribute"
+	"go.opentelemetry.io/otel/codes"
 	"go.opentelemetry.io/otel/propagation"
 	semconv "go.opentelemetry.io/otel/semconv/v1.26.0"
 	"go.opentelemetry.io/otel/trace"
@@ -82,27 +86,42 @@ func Middleware(config ...MiddlewareConfig) fiber.Handler {
 				semconv.ClientAddress(c.IP()),
 			),
 		)
-		defer span.End()
 
 		// Store span in context for downstream use
 		c.SetContext(ctx)
 
+		// Record the response and end the span on the way out. The status
+		// stays 500 when the handler panics: the panic passes through here to
+		// the recover middleware above, which answers 500.
+		statusCode := fiber.StatusInternalServerError
+		description := "handler panicked"
+		defer func() {
+			span.SetAttributes(semconv.HTTPResponseStatusCode(statusCode))
+
+			// A server span is in error for a 5xx response only; a 4xx is the
+			// client's error.
+			if statusCode >= 500 {
+				span.SetStatus(codes.Error, description)
+				span.SetAttributes(
+					semconv.ErrorTypeKey.String(strconv.Itoa(statusCode)),
+					attribute.Bool("error", true),
+				)
+			}
+
+			span.End()
+		}()
+
 		// Process request
 		err := c.Next()
 
-		// Record response attributes
-		statusCode := c.Response().StatusCode()
-		span.SetAttributes(semconv.HTTPResponseStatusCode(statusCode))
-
-		// Record error if present
+		// Fiber runs the error handler only after the whole chain returned, so
+		// for a handler that returned an error the response still holds its
+		// initial status; the status the error handler will answer is recorded.
+		statusCode, description = c.Response().StatusCode(), ""
 		if err != nil {
 			span.RecordError(err)
 			span.SetAttributes(attribute.Bool("error", true))
-		}
-
-		// Set span status based on HTTP status code
-		if statusCode >= 500 {
-			span.SetAttributes(attribute.Bool("error", true))
+			statusCode, description = goehttp.ErrorStatus(err), err.Error()
 		}
 
 		return err

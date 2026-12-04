@@ -6,6 +6,7 @@ import (
 
 	"github.com/gofiber/fiber/v3"
 	"go.oease.dev/goe/v2/contract"
+	goehttp "go.oease.dev/goe/v2/core/http"
 )
 
 // Middleware creates a Fiber middleware that records HTTP metrics
@@ -41,20 +42,32 @@ func Middleware(manager contract.MetricsManager) fiber.Handler {
 		requestsInFlight.Inc()
 		defer requestsInFlight.Dec()
 
+		// Record metrics on the way out. The status stays 500 when the handler
+		// panics: the panic passes through here to the recover middleware
+		// above, which answers 500.
+		status := fiber.StatusInternalServerError
+		defer func() {
+			duration := time.Since(start).Seconds()
+			method := c.Method()
+			path := c.Route().Path // Use route pattern, not actual path
+			if path == "" {
+				path = c.Path()
+			}
+
+			requestsTotal.WithLabelValues(method, path, strconv.Itoa(status)).Inc()
+			requestDuration.WithLabelValues(method, path).Observe(duration)
+		}()
+
 		// Process request
 		err := c.Next()
 
-		// Record metrics
-		duration := time.Since(start).Seconds()
-		method := c.Method()
-		path := c.Route().Path // Use route pattern, not actual path
-		if path == "" {
-			path = c.Path()
+		// Fiber runs the error handler only after the whole chain returned, so
+		// for a handler that returned an error the response still holds its
+		// initial status; the status the error handler will answer is recorded.
+		status = c.Response().StatusCode()
+		if err != nil {
+			status = goehttp.ErrorStatus(err)
 		}
-		status := strconv.Itoa(c.Response().StatusCode())
-
-		requestsTotal.WithLabelValues(method, path, status).Inc()
-		requestDuration.WithLabelValues(method, path).Observe(duration)
 
 		return err
 	}
