@@ -85,7 +85,8 @@ func New(config contract.Config, logger contract.Logger, opts ...Option) contrac
 	conns := newConnTracker()
 	conns.track(app.Server())
 
-	// Stream helpers find their dependencies through the app.
+	// Request-scoped helpers find what the kernel resolved through the app.
+	app.State().Set(stateRequestIDHeader, resolved.requestIDHeader)
 	app.State().Set(stateStreamLogger, accessLogger)
 	if resolved.stopping != nil {
 		app.State().Set(stateStopping, resolved.stopping)

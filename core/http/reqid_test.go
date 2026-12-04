@@ -78,3 +78,27 @@ func TestRequestIDEnabled(t *testing.T) {
 	assert.True(t, enabled(map[string]any{"HTTP_REQUEST_ID": true}), "explicit true")
 	assert.False(t, enabled(map[string]any{"HTTP_REQUEST_ID": false}), "explicit false disables")
 }
+
+// With the requestid middleware off, the request id is read from the header
+// directly. That has to be the header the kernel was configured with, whether
+// it came from HTTP_REQUEST_ID_HEADER or from WithRequestIDHeader.
+func TestRequestLogFields_HeaderSetInCode(t *testing.T) {
+	k, _ := newTestKernel(t, nil,
+		WithRequestID(false),
+		WithRequestIDHeader("X-Correlation-ID"),
+	)
+	k.App().Get("/", func(c fiber.Ctx) error {
+		fields := requestLogFields(c)
+		if len(fields) != 2 {
+			return c.SendString("[]")
+		}
+		return c.SendString("[" + fields[1].(string) + "]")
+	})
+
+	req := httptest.NewRequest("GET", "/", nil)
+	req.Header.Set("X-Correlation-ID", "corr-42")
+	resp, err := k.App().Test(req)
+	assert.NoError(t, err)
+	body, _ := io.ReadAll(resp.Body)
+	assert.Equal(t, "[corr-42]", string(body))
+}

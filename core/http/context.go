@@ -96,9 +96,17 @@ func requestIDFrom(c fiber.Ctx, header string) string {
 	return c.Get(header)
 }
 
-// requestIDHeader returns the configured request-id header (HTTP_REQUEST_ID_HEADER),
-// defaulting to X-Request-ID.
+// stateRequestIDHeader is the app-state key under which the kernel keeps the
+// request-id header it resolved from the environment and WithRequestIDHeader.
+const stateRequestIDHeader = "goe.http.request_id_header"
+
+// requestIDHeader returns the request-id header the kernel serving c was
+// configured with. On an app GOE's kernel did not build it falls back to
+// HTTP_REQUEST_ID_HEADER, then to X-Request-ID.
 func requestIDHeader(c fiber.Ctx) string {
+	if h, ok := fiber.GetState[string](c.App().State(), stateRequestIDHeader); ok && h != "" {
+		return h
+	}
 	if cfg := GetServices(c).Config; cfg != nil {
 		if h := cfg.GetString("HTTP_REQUEST_ID_HEADER"); h != "" {
 			return h
