@@ -76,6 +76,25 @@ end
 return 0
 `)
 
+// claimScheduleRunScript advances a schedule's last-run marker, but only for
+// the instance that read the marker it replaces. Several instances can find
+// the same occurrence due at the same moment; the marker changes hands once,
+// so exactly one of them gets to dispatch.
+//
+// KEYS[1] = last-run marker of the schedule
+// ARGV[1] = the marker value the caller read
+// ARGV[2] = the new marker value
+// ARGV[3] = marker TTL in milliseconds
+//
+// Returns 1 if the marker was advanced, 0 if it holds something else by now.
+var claimScheduleRunScript = redis.NewScript(`
+if redis.call('GET', KEYS[1]) == ARGV[1] then
+    redis.call('SET', KEYS[1], ARGV[2], 'PX', ARGV[3])
+    return 1
+end
+return 0
+`)
+
 // Manager implements the contract.JobManager interface
 type Manager struct {
 	config  *Config
@@ -617,10 +636,28 @@ func (m *Manager) scheduleLastRunKey(name string) string {
 	return m.config.KeyPrefix + "schedule:lastrun:" + name
 }
 
-// runScheduler runs the scheduler for recurring jobs.
-// In multi-instance deployments, a distributed lock ensures only one instance
-// dispatches scheduled jobs per tick. The atomic uniqueness check in Dispatch
-// serves as a second safety net against duplicate dispatches.
+// claimScheduleRun moves a schedule's last-run marker from the value the
+// caller read to now, and reports whether it did. It fails, without an error,
+// when the marker holds anything else by then: another instance was first.
+func (m *Manager) claimScheduleRun(ctx context.Context, key, read string, now time.Time) (bool, error) {
+	claimed, err := claimScheduleRunScript.Run(ctx, m.redis, []string{key},
+		read, now.Format(time.RFC3339Nano), scheduleLastRunTTL.Milliseconds(),
+	).Int()
+	if err != nil {
+		return false, err
+	}
+	return claimed == 1, nil
+}
+
+// runScheduler runs the scheduler for recurring jobs: on every tick it checks
+// the registered schedules and dispatches the ones that are due.
+//
+// Every instance does this on every one of its ticks; nothing elects a single
+// scheduler. What keeps several instances from dispatching the same
+// occurrence is the claim in dispatchDueSchedules. (A lock per tick used to
+// stand here. It was held for the tick interval plus 500ms and never
+// released, so the instance holding it skipped its own next tick, and a
+// single instance checked its schedules only every second tick.)
 func (m *Manager) runScheduler(ctx context.Context) {
 	ticker := time.NewTicker(m.config.SchedulerInterval)
 	defer ticker.Stop()
@@ -632,31 +669,27 @@ func (m *Manager) runScheduler(ctx context.Context) {
 		case <-ctx.Done():
 			return
 		case now := <-ticker.C:
-			// Try to acquire a distributed lock for this scheduler tick.
-			// Only one instance across all replicas will win the lock.
-			// The lock auto-expires so another instance takes over if this one dies.
-			lockKey := m.config.KeyPrefix + "lock:scheduler"
-			acquired, err := m.redis.SetNX(ctx, lockKey, "1",
-				m.config.SchedulerInterval+500*time.Millisecond,
-			).Result()
-			if err != nil || !acquired {
-				continue // another instance is handling this tick
-			}
-
 			m.dispatchDueSchedules(ctx, now)
 		}
 	}
 }
 
 // dispatchDueSchedules dispatches every schedule whose next occurrence has
-// arrived. The caller must hold the scheduler tick lock.
+// arrived. It is safe to call from any number of instances at once.
 //
 // Last-run times live in Redis rather than in process memory. Keeping them in a
 // map meant an unseen schedule had a zero last-run, and Schedule.Next(zeroTime)
 // returns a moment in year 1 — always in the past — so every schedule fired
 // immediately on the first tick regardless of its period. A daily 03:00 report
-// went out on every deploy. Sharing the marker also stops two replicas from
-// each dispatching the same occurrence from their own private map.
+// went out on every deploy.
+//
+// The shared marker is also what makes an occurrence dispatch once. An
+// instance that finds a schedule due claims the occurrence by moving the
+// marker from the value it read to now, in one atomic step, and dispatches
+// only if that step succeeded. Every other instance that read the same marker
+// loses the claim, and one that reads it afterwards finds the schedule not
+// due. For schedules that do not allow overlap, the uniqueness key in
+// Dispatch remains a second net.
 func (m *Manager) dispatchDueSchedules(ctx context.Context, now time.Time) {
 	// Snapshot under the read lock: Dispatch performs Redis round-trips, and
 	// holding the read lock across them would stall RegisterSchedule and
@@ -678,7 +711,9 @@ func (m *Manager) dispatchDueSchedules(ctx context.Context, now time.Time) {
 			// First time this schedule has been seen by any instance. Anchor it
 			// to now so the first dispatch happens at its next legitimate
 			// occurrence rather than immediately. Schedules are not backfilled.
-			if err := m.redis.Set(ctx, key, now.Format(time.RFC3339Nano), scheduleLastRunTTL).Err(); err != nil {
+			// SET NX: an instance that is late with its anchor must not put
+			// the marker back behind an occurrence another one has claimed.
+			if err := m.redis.SetNX(ctx, key, now.Format(time.RFC3339Nano), scheduleLastRunTTL).Err(); err != nil {
 				m.logger.Error("Failed to anchor schedule last-run time",
 					"name", name, "error", err)
 			}
@@ -694,7 +729,7 @@ func (m *Manager) dispatchDueSchedules(ctx context.Context, now time.Time) {
 			// Corrupt marker: re-anchor rather than firing off a zero-time run.
 			m.logger.Error("Invalid schedule last-run time; re-anchoring",
 				"name", name, "value", raw, "error", parseErr)
-			if err := m.redis.Set(ctx, key, now.Format(time.RFC3339Nano), scheduleLastRunTTL).Err(); err != nil {
+			if _, err := m.claimScheduleRun(ctx, key, raw, now); err != nil {
 				m.logger.Error("Failed to re-anchor schedule last-run time",
 					"name", name, "error", err)
 			}
@@ -723,12 +758,23 @@ func (m *Manager) dispatchDueSchedules(ctx context.Context, now time.Time) {
 			def.UniqueFor = time.Hour
 		}
 
-		// Record the dispatch before attempting it. If Dispatch fails we still
-		// advance, so a persistently failing schedule retries on its next
-		// occurrence instead of every tick.
-		if err := m.redis.Set(ctx, key, now.Format(time.RFC3339Nano), scheduleLastRunTTL).Err(); err != nil {
+		// Claim the occurrence before dispatching it: move the marker from the
+		// value read above to now, and go on only if that worked. A claim that
+		// is lost means another instance is dispatching this occurrence. A
+		// claim that could not be made is retried on the next tick; without
+		// it nothing would stop every instance from dispatching.
+		//
+		// The marker advances whether or not Dispatch then succeeds, so a
+		// persistently failing schedule retries on its next occurrence instead
+		// of every tick.
+		claimed, err := m.claimScheduleRun(ctx, key, raw, now)
+		if err != nil {
 			m.logger.Error("Failed to record schedule last-run time",
 				"name", name, "error", err)
+			continue
+		}
+		if !claimed {
+			continue
 		}
 
 		if _, err := m.Dispatch(ctx, def); err != nil {
