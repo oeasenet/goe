@@ -3,7 +3,9 @@ package otel
 import (
 	"context"
 	"fmt"
+	"net/url"
 	"slices"
+	"strings"
 
 	"go.oease.dev/goe/v2/contract"
 	"go.opentelemetry.io/otel"
@@ -138,14 +140,22 @@ func createTraceExporter(ctx context.Context, config *Config) (sdktrace.SpanExpo
 	}
 }
 
-// createOTLPExporter creates an OTLP trace exporter
+// createOTLPExporter creates an OTLP trace exporter. An endpoint written as an
+// http or https URL, the standard form of OTEL_EXPORTER_OTLP_ENDPOINT, has its
+// scheme decide whether the connection uses TLS. For a bare host:port the
+// insecure setting decides.
 func createOTLPExporter(ctx context.Context, config *Config) (sdktrace.SpanExporter, error) {
-	opts := []otlptracegrpc.Option{
-		otlptracegrpc.WithEndpoint(config.OTLPEndpoint()),
-	}
+	var opts []otlptracegrpc.Option
 
-	if config.OTLPInsecure() {
-		opts = append(opts, otlptracegrpc.WithInsecure())
+	if endpoint := config.OTLPEndpoint(); isEndpointURL(endpoint) {
+		// WithInsecure is left out here: it would override the scheme and
+		// send to an https endpoint in plaintext.
+		opts = append(opts, otlptracegrpc.WithEndpointURL(endpoint))
+	} else {
+		opts = append(opts, otlptracegrpc.WithEndpoint(endpoint))
+		if config.OTLPInsecure() {
+			opts = append(opts, otlptracegrpc.WithInsecure())
+		}
 	}
 
 	if headers := config.OTLPHeaders(); len(headers) > 0 {
@@ -153,6 +163,17 @@ func createOTLPExporter(ctx context.Context, config *Config) (sdktrace.SpanExpor
 	}
 
 	return otlptracegrpc.New(ctx, opts...)
+}
+
+// isEndpointURL reports whether endpoint is an http or https URL rather than a
+// bare host:port.
+func isEndpointURL(endpoint string) bool {
+	u, err := url.Parse(endpoint)
+	if err != nil || u.Host == "" {
+		return false
+	}
+	scheme := strings.ToLower(u.Scheme)
+	return scheme == "http" || scheme == "https"
 }
 
 // createSampler creates a trace sampler based on configuration

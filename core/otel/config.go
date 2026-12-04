@@ -118,7 +118,8 @@ func (c *Config) ExporterType() string {
 	return exporter
 }
 
-// OTLPEndpoint returns the OTLP collector endpoint
+// OTLPEndpoint returns the OTLP collector endpoint: a host:port, or an http or
+// https URL such as http://collector:4317
 func (c *Config) OTLPEndpoint() string {
 	endpoint := c.config.GetString("OTEL_EXPORTER_OTLP_ENDPOINT")
 	if endpoint == "" {
@@ -136,7 +137,9 @@ func (c *Config) OTLPProtocol() string {
 	return protocol
 }
 
-// OTLPInsecure returns whether TLS should be disabled
+// OTLPInsecure returns whether TLS should be disabled. It applies to an
+// endpoint given as host:port; the scheme of an http or https URL decides for
+// itself.
 func (c *Config) OTLPInsecure() bool {
 	if c.config.Has("OTEL_EXPORTER_OTLP_INSECURE") {
 		return c.config.GetBool("OTEL_EXPORTER_OTLP_INSECURE")

@@ -4,14 +4,17 @@ import (
 	"context"
 	"fmt"
 	"maps"
+	"net"
 	"slices"
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.oease.dev/goe/v2/contract"
+	"go.opentelemetry.io/otel/sdk/trace/tracetest"
 )
 
 // recordingLogger records the warnings logged through it.
@@ -80,6 +83,105 @@ func TestNewProvider_NoWarningForTheDefaultPropagators(t *testing.T) {
 
 	assert.ElementsMatch(t, []string{"traceparent", "tracestate", "baggage"}, provider.TextMapPropagator().Fields())
 	assert.Empty(t, logger.warnings())
+}
+
+// The two ways an exporter's connection can begin.
+const (
+	plaintext = "plaintext" // the HTTP/2 preface gRPC sends without TLS
+	overTLS   = "TLS"       // a TLS handshake record
+	noConnect = "no connection"
+)
+
+// exporterConnection builds the OTLP exporter for an endpoint written with
+// endpointFormat (%s is a listener's host:port), exports one span, and
+// reports how the exporter opened its connection to that listener.
+func exporterConnection(t *testing.T, endpointFormat string, values map[string]any) string {
+	t.Helper()
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	require.NoError(t, err)
+	defer listener.Close()
+
+	first := make(chan []byte, 1)
+	go func() {
+		conn, err := listener.Accept()
+		if err != nil {
+			return
+		}
+		defer conn.Close()
+		_ = conn.SetReadDeadline(time.Now().Add(5 * time.Second))
+		buf := make([]byte, 24)
+		n, _ := conn.Read(buf)
+		first <- buf[:n]
+	}()
+
+	cfg := newTestConfig()
+	cfg.values["OTEL_EXPORTER_OTLP_ENDPOINT"] = fmt.Sprintf(endpointFormat, listener.Addr().String())
+	maps.Copy(cfg.values, values)
+
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	exporter, err := createOTLPExporter(ctx, NewConfig(cfg))
+	if err != nil {
+		return noConnect
+	}
+
+	// The listener is no collector, so the export itself fails; only the
+	// start of the connection matters.
+	exported := make(chan struct{})
+	go func() {
+		defer close(exported)
+		_ = exporter.ExportSpans(ctx, tracetest.SpanStubs{{Name: "probe"}}.Snapshots())
+	}()
+	defer func() {
+		cancel()
+		<-exported
+		_ = exporter.Shutdown(context.Background())
+	}()
+
+	select {
+	case b := <-first:
+		switch {
+		case strings.HasPrefix(string(b), "PRI * HTTP/2.0"):
+			return plaintext
+		case len(b) > 0 && b[0] == 0x16:
+			return overTLS
+		}
+		return fmt.Sprintf("unexpected bytes %q", b)
+	case <-ctx.Done():
+		return noConnect
+	}
+}
+
+// OTEL_EXPORTER_OTLP_ENDPOINT is a URL in its standard form. The exporter
+// must reach the host in it, and the scheme, not the insecure setting (which
+// defaults to true), decides whether the connection uses TLS.
+func TestCreateOTLPExporter_EndpointURL(t *testing.T) {
+	tests := []struct {
+		name     string
+		endpoint string
+		values   map[string]any
+		want     string
+	}{
+		{"http URL", "http://%s", nil, plaintext},
+		{"http URL with a path", "http://%s/v1/traces", nil, plaintext},
+		{"http URL, insecure switched off", "http://%s", map[string]any{"OTEL_EXPORTER_OTLP_INSECURE": false}, plaintext},
+		{"https URL", "https://%s", nil, overTLS},
+		{"https URL, insecure switched on", "https://%s", map[string]any{"OTEL_EXPORTER_OTLP_INSECURE": true}, overTLS},
+		{"uppercase scheme", "HTTPS://%s", nil, overTLS},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			assert.Equal(t, tt.want, exporterConnection(t, tt.endpoint, tt.values))
+		})
+	}
+}
+
+// A bare host:port keeps reading the insecure setting.
+func TestCreateOTLPExporter_BareEndpointFollowsTheInsecureSetting(t *testing.T) {
+	assert.Equal(t, plaintext, exporterConnection(t, "%s", nil), "insecure by default")
+	assert.Equal(t, plaintext, exporterConnection(t, "%s", map[string]any{"OTEL_EXPORTER_OTLP_INSECURE": true}))
+	assert.Equal(t, overTLS, exporterConnection(t, "%s", map[string]any{"OTEL_EXPORTER_OTLP_INSECURE": false}))
 }
 
 func TestCreateResource_CarriesTheConfiguredResourceAttributes(t *testing.T) {
