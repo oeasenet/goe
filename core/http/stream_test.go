@@ -6,16 +6,19 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"regexp"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/gofiber/fiber/v3"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"github.com/valyala/fasthttp"
 )
 
 // serveStreams starts a module whose routes are registered by setup before it
@@ -417,4 +420,34 @@ func TestSSE_ConcurrentSendsAndHeartbeatDoNotInterleave(t *testing.T) {
 		}
 	}
 	assert.Equal(t, 500, data)
+}
+
+// deadlineConn counts the write deadlines set on it.
+type deadlineConn struct {
+	net.Conn
+	deadlines atomic.Int32
+}
+
+func (c *deadlineConn) SetWriteDeadline(time.Time) error {
+	c.deadlines.Add(1)
+	return nil
+}
+
+// fasthttp returns a connection's RequestCtx to its pool when the connection
+// ends, without waiting for a stream writer that is still running, and hands
+// it to the next connection. A stream that outlives its client must not move
+// the write deadline of whichever connection got the RequestCtx next.
+func TestStream_DeadlineStaysOnItsOwnConnection(t *testing.T) {
+	own, next := &deadlineConn{}, &deadlineConn{}
+
+	var rc fasthttp.RequestCtx
+	rc.Init2(own, nil, false)
+	st := &stream{conn: rc.Conn(), timeout: time.Second}
+
+	// The client went away and the RequestCtx now serves another connection.
+	rc.Init2(next, nil, false)
+	st.extend()
+
+	assert.EqualValues(t, 1, own.deadlines.Load(), "the stream's own connection gets the deadline")
+	assert.EqualValues(t, 0, next.deadlines.Load(), "the next connection's deadline was moved")
 }

@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net"
 	"runtime/debug"
 	"strconv"
 	"strings"
@@ -16,7 +17,6 @@ import (
 	"github.com/gofiber/fiber/v3"
 	"github.com/gofiber/fiber/v3/middleware/requestid"
 	"github.com/gofiber/utils/v2"
-	"github.com/valyala/fasthttp"
 	"go.oease.dev/goe/v2/contract"
 )
 
@@ -209,7 +209,11 @@ func SendStream(c fiber.Ctx, fn func(w *StreamWriter) error, opts ...StreamOptio
 // stream is what SSE and SendStream share: the writer, its deadline and its
 // context.
 type stream struct {
-	rc      *fasthttp.RequestCtx
+	// conn is the connection the response is written to. The write deadline
+	// is moved on it directly, never through the RequestCtx: fasthttp hands
+	// that to the next connection as soon as this one ends, which can be
+	// before the stream body has noticed its client is gone.
+	conn    net.Conn
 	timeout time.Duration
 	ctx     context.Context
 	cancel  context.CancelCauseFunc
@@ -236,6 +240,7 @@ func runStream(c fiber.Ctx, settings streamSettings, countEvents bool, body func
 	if timeout > 0 {
 		_ = rc.SetWriteDeadline(time.Now().Add(timeout))
 	}
+	conn := rc.Conn()
 
 	stopping, _ := fiber.GetState[<-chan struct{}](app.State(), stateStopping)
 	logger, _ := fiber.GetState[contract.Logger](app.State(), stateStreamLogger)
@@ -248,7 +253,7 @@ func runStream(c fiber.Ctx, settings streamSettings, countEvents bool, body func
 
 	return c.SendStreamWriter(func(w *bufio.Writer) {
 		ctx, cancel := context.WithCancelCause(context.Background())
-		st := &stream{rc: rc, timeout: timeout, ctx: ctx, cancel: cancel, w: w}
+		st := &stream{conn: conn, timeout: timeout, ctx: ctx, cancel: cancel, w: w}
 		start := time.Now()
 		if observer != nil {
 			observer.StreamStarted(route)
@@ -416,8 +421,8 @@ func (s *stream) writeLocked(p []byte, flush bool) (int, error) {
 }
 
 func (s *stream) extend() {
-	if s.timeout > 0 {
-		_ = s.rc.SetWriteDeadline(time.Now().Add(s.timeout))
+	if s.timeout > 0 && s.conn != nil {
+		_ = s.conn.SetWriteDeadline(time.Now().Add(s.timeout))
 	}
 }
 
