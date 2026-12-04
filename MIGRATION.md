@@ -5,6 +5,147 @@ your application does. Releases with neither are not listed here.
 
 ---
 
+## v2.9.0 (unreleased)
+
+No public API is removed or changed. Every dependency moves to its latest
+release — Fiber v3.7.0, fasthttp v1.81.0, mongo-driver v2.10.1, pgx v5.13.0,
+go-redis v9.24.1 and OpenTelemetry v1.48.0 among them — closing the security
+holes listed at the end. The rest of the release fixes defects found in a
+review of the whole framework: settings that were read and then dropped, error
+paths that reported success, and middleware that classified requests on the
+wrong input. Most need no code edit, but several change what a running
+application does. Read the checklist first.
+
+### Upgrade checklist
+
+1. **Start the application once before deploying.** An invalid
+   `goe.Options.HTTP` or `goe.Options.Cache` option now fails startup with the
+   option's error. Before, one bad option silently discarded *every* option of
+   that module and the app served on environment configuration alone.
+2. **MongoDB migrations: decide how interrupted runs are handled.** A migration
+   run that is cancelled mid-way — a shutdown, the start timeout — is now
+   recorded as failed, like any other failed migration, and the next start
+   stops with `ErrDirtyState` until `Migrator.ClearDirty`. Before, the failure
+   could not be recorded on the cancelled context and the half-applied
+   migration silently ran again from the top. Give auto-migration enough
+   `STARTUP_TIMEOUT`, and have a runbook for `ClearDirty`.
+3. **Rollbacks stop instead of skipping.** `Down`, `DownTo`, `Reset` and `Redo`
+   return `ErrIrreversibleMigration` at the first applied migration that has no
+   down function or is not registered, and roll back nothing older. They also
+   refuse a dirty state. Scripts that relied on irreversible migrations being
+   stepped over need a down function, even an empty one.
+4. **SQL Server and MySQL: give credentials as they are.** GOE now escapes the
+   user, password and database name it puts into the SQL Server DSN, and the
+   database name and `DB_TIMEZONE` for MySQL. A value you percent-encoded by
+   hand to get it through (`p%40ss`) must become the plain value (`p@ss`). A
+   full `DB_DSN` is passed on untouched, as before.
+5. **Check code that inspects the error of `Unlock`.** It returned nil whatever
+   happened. It now returns `ErrLockNotHeld` when the lock had already expired
+   or been taken over, and the backend error when the release failed.
+6. **Update dashboards and alerts.** `http_requests_total` no longer counts
+   failed requests as `status="200"`, requests that match no route have
+   `path=""` instead of `path="/"`, and spans are named after the matched route
+   (they were all `METHOD /`). See the table.
+7. **`spa.Config`: `ByteRange` and `Compress` now do what they say.** They were
+   ignored. With `Compress`, compressed copies are cached as files next to the
+   originals, so the root must be writable; remove the flag if you set it
+   without wanting that.
+8. **Set `CACHE_PREFIX` (or `APP_NAME`) when the cache shares a Redis database
+   with jobs or locks.** `Cache.Flush()` on redis now deletes only the keys
+   under the prefix. Without any prefix it is still `FLUSHDB`.
+
+### Behaviour changes
+
+| Change | Action needed |
+|---|---|
+| An invalid HTTP or cache option fails startup; it used to drop all of that module's options without a word | Checklist 1 |
+| `cachecontrol`: rules match the request path, without the query string. `/app.js?v=3` is now recognised as an asset; `/account?next=/logo.png` no longer is | Custom rule patterns that matched on the query string no longer match |
+| `spa`: only GET and HEAD are answered. A POST or DELETE to a path no route matched was answered 200 with the index; it now reaches the next handler | None, unless a client relied on it |
+| `spa`: `ByteRange`, `Compress` and `CacheDuration` take effect | Checklist 7 |
+| Validation messages for `min`, `max` and `len` on numbers and collections: `age must be at least 18` and `tags must contain at most 5 items`, where both said `… characters long` | Tests or clients that match the old wording |
+| A start that times out stops the HTTP server it started; the listener could bind afterwards and serve a failed application | None |
+| `ConfigOverrides`: a string value (`"10s"`, `"8080"`, `"true"`) is parsed by the typed getters exactly as the same text in the environment. It was ignored, and the environment's value or zero was read instead | Overrides you had written as strings now take effect |
+| `goe.Config().Set` values survive the 30-second reload and rank above env files and the environment; a reload whose source fails leaves the configuration as it was | None |
+| Metrics: a request whose handler returned an error is counted with the status the client got, not `200`; a panicking request is counted, as `500`; a request matching no route has `path=""` | Checklist 6 |
+| Tracing: spans are named `METHOD /route/:template` (the method alone when no route matched) and carry `http.route`; `http.response.status_code` is the real status; a 5xx sets span status Error and `error.type`; `url.scheme` is `http`/`https` (it held `HTTP/1.1`) | Checklist 6 |
+| `OTEL_RESOURCE_ATTRIBUTES` reaches the resource (it was parsed and dropped); `OTEL_PROPAGATORS` tolerates spaces and warns about unsupported names; `OTEL_TRACES_SAMPLER_ARG=0` samples nothing (it sampled 10%) | Check these three keys if they are set: they now do what they say |
+| `OTEL_EXPORTER_OTLP_ENDPOINT` accepts a URL (`http://collector:4317`), whose scheme decides TLS: `https://` is always TLS even though `OTEL_EXPORTER_OTLP_INSECURE` defaults to true. A URL never connected before. A `OTEL_EXPORTER_OTLP_PROTOCOL` other than `grpc` logs a warning (only gRPC exists) | None for `host:port` endpoints |
+| Health probes answer at `HEALTH_TIMEOUT`: checks still running are reported down (`check timed out`) and the probe is 503, where one stuck check held the probe open indefinitely. The cache check uses a key of its own per run | None |
+| `LOG_OUTPUT=file` with an `app.log` that cannot be opened logs to the console with one warning; every line was lost | None |
+| `Counter`, `Gauge` and `Histogram` no longer panic when the name is already registered with other labels or as another type: one error is logged and the metric returned does nothing | Fix the names the error reports |
+| Jobs: a job without a registered handler is retried `MaxAttempts` times, then fails and moves to the dead-letter queue; it was retried forever | None |
+| Jobs: a cancelled job is not run, and `Cancel` frees its unique key at once | None |
+| Jobs: the scheduler checks on every tick (a single instance checked on every second one) and claims each occurrence atomically. `<prefix>lock:scheduler` is no longer written | None. A schedule shorter than two ticks now runs at its real rate |
+| Jobs: workers serve the queues named in `JOB_QUEUES` / `job.WithQueues` from start, and the queue of every registered schedule. Before, a queue was served only after this process dispatched to it | Declare the queues of instances that only consume |
+| Jobs: during a Redis outage workers back off (500ms doubling to 15s) and log one error and one recovery line; they spun silently | None |
+| Locks: `TryLock` succeeds once a quorum of Redlock instances took the lock; one instance down made it fail every time | None |
+| Locks: `Unlock` releases on a context of its own, so `defer mu.Unlock(ctx)` releases after the request context is done; it reports what it could not release. `Extend` keeps the lock when the backend merely could not be reached | Checklist 5 |
+| Locks: `LOCK_DEFAULT_RETRY_DELAY` above 250ms is honoured, the 500ms default included: a contended `Lock` with default settings now waits about 16s before giving up, not 8s | Lower `LOCK_DEFAULT_TRIES` or the delay to keep the shorter wait |
+| Cache: `Flush()` on redis with a key prefix deletes that cache's keys only | Checklist 8 |
+| Cache: `GetWithDefault` converts a default of another numeric type (`GetWithDefault(k, &i64, 0)`) and returns an error for one it cannot use; both panicked | None |
+| Migrations: a cancelled run records its failure and releases the lock; a run that loses its lock stops with `ErrLockLost`; one failed heartbeat no longer drops the lock or strands its document for 30 minutes | Checklist 2 |
+| Migrations: rollbacks stop at a migration they cannot roll back and refuse a dirty state | Checklist 3 |
+| Migrations: `MONGODB_MIGRATE_LOCK_HEARTBEAT` must be shorter than `MONGODB_MIGRATE_LOCK_TIMEOUT`, or the module does not start | None with the defaults (30s and 30m) |
+| Migrations: `RenameCollection` works (it always failed: the command ran on the wrong database); `DropIndex` returns every error except "index not found" | A migration whose `DropIndex` was failing silently now fails visibly |
+| MongoDB: with credentials in `MONGO_USERNAME`/`MONGO_PASSWORD`, an `authSource` or `authMechanism` in `MONGO_URI` now applies to them | None |
+| MongoDB: `IsDuplicateKeyError`, `IsTimeout` and `IsNoDocumentsError` see wrapped errors, `InsertMany`/`BulkWrite` errors and code 11001; `BuildCompoundIndex` orders its keys by field name on every call (the order was random) | An index created through `BuildCompoundIndex` whose existing key order differs needs `bson.D` with `BuildIndexModel` to keep it |
+| SQL: `DB_TIMEZONE=Asia/Shanghai` connects on MySQL; SQL Server credentials with `/ ? # % @` connect | Checklist 4 |
+| SQL: an in-memory SQLite database uses one connection that is never recycled, whatever the pool settings say; each pooled connection had an empty database of its own | Code that queries the pool while holding a transaction on it blocks |
+| SQL: `DB_LOG_MODE` logs queries at Debug, slow ones at Warn and failed ones at Error, as structured lines (`GORM SQL query`, with `sql`, `rows`, `elapsed_ms`); it logged slow queries at Warn, failed ones at Debug and no others. Off, nothing is logged, as before | Log queries that match the old `GORM log` message |
+| Fiber v3.7.0: `c.Links` adds to the `Link` header instead of replacing it; an optional path parameter no longer swallows a slash; `Bind` trims whitespace around comma-separated header values; query and form values such as `attrs[color]=red` bind into `map[string]T` fields | None for most apps |
+| fasthttp v1.78–v1.81: a request with conflicting `Content-Type` headers, userinfo in its target, or a header block not ended by CRLFCRLF is rejected; during shutdown, connections still reading their first request are closed five seconds after they were accepted, and responses on keep-alive connections are no longer lost; `ResponseHeader.PeekAll("Set-Cookie")` returns each cookie | None |
+| mongo-driver v2.10: `timeoutMS` now also applies to session and transaction operations; connection-string errors no longer quote the string | Code that matched the old error text |
+| pgx v5.12/v5.13: `database/sql` no longer repeats a statement after the connection closed while its response was being read (it may have run); client certificates from `sslcert`/`sslkey` are re-read for each TLS handshake, so the files must stay readable | None |
+| go-redis v9.24: a `SCAN` iterator on a cluster visits every master; `ScanIterator.Vals` resumes where the iterator stands | None |
+| OpenTelemetry v1.48: `TracerProvider.Shutdown` waits for span processors that are still working and returns the context's error if it ends first | None |
+
+### New
+
+- `http.StaticConfig.AllowSymlinksOutsideRoot`: follow symbolic links that
+  leave a static root (refused since v2.8.0), for links you placed yourself.
+- `http.ErrorStatus(err)`: the status the default error handler answers an
+  error with, for middleware that runs inside the handler chain.
+- `JOB_QUEUES` / `job.WithQueues`: the queues an instance serves from start.
+- `migrate.ErrIrreversibleMigration`.
+
+### Documentation corrected
+
+These settings were documented as working and have never had an effect. The
+reference now says so; nothing changed in the code: `OTEL_ENABLED`,
+`OTEL_TRACES_ENABLED`, `OTEL_METRICS_ENABLED`, `METRICS_ENABLED`,
+`HEALTH_ENABLED`, `JOB_MAX_CONCURRENCY`, `JOB_HEARTBEAT_INTERVAL`,
+`JOB_METRICS_ENABLED`, `MONGODB_MIGRATE_SCHEMA_VERSION_FIELD`,
+`MONGODB_MIGRATE_VERSION_SCHEME`, and `OTEL_EXPORTER_OTLP_PROTOCOL=http`.
+`MONGODB_MIGRATE_USE_TRANSACTIONS` governs `Migrator.RunInTransaction` only:
+migrations are not wrapped in a transaction by themselves. The job module does
+not guarantee at-least-once delivery: a job a worker had taken when its process
+was killed is not run again.
+
+### Security fixes in this release
+
+- **Cache poisoning through `cachecontrol`.** A query string ending in an asset
+  name (`/account?next=/logo.png`) made a dynamic page `public, max-age=3600`,
+  so a CDN could store one user's page under a URL anyone can construct.
+- **mongo-driver v2.10.1**: CVE-2026-129934 (a connection-string parse error
+  quoted the string, credentials included) and CVE-2026-129935 (a NUL byte in
+  PLAIN credentials could smuggle another identity).
+- **pgx v5.12.0/v5.13.0**: GHSA-j38q-h3ph-jjpq (SQL injection in
+  simple-protocol batches), GHSA-95fj-3fxw-g62g (`require_auth` and
+  `channel_binding=require` could be bypassed by an impersonating server) and
+  GHSA-w9rp-vfrh-q8vv (panic on a malformed server response).
+- **fasthttp v1.79–v1.81**: pooled compression state could leak data between
+  responses; request framing is stricter (chunk-extension limits, conflicting
+  content types, header termination); adding `Accept-Encoding` to `Vary` no
+  longer drops the other `Vary` lines.
+- **OpenTelemetry v1.48.0** (GHSA-g3pw-h497-xqr9): invalid environment values,
+  which can hold credentials, are no longer printed in diagnostics.
+- **go-redis v9.24.1**: a reply announcing a huge length no longer makes the
+  client allocate it up front.
+- **A stream could change another connection's write deadline** after its own
+  client had gone, which could cut that connection's response short.
+
+---
+
 ## v2.8.0
 
 No public API is removed. This release makes graceful shutdown do what its
