@@ -65,22 +65,16 @@ func TestRequestIDFrom_EmptyHeaderArgDefaultsToXRequestID(t *testing.T) {
 	assert.Equal(t, "[viaheader]", got)
 }
 
+// HTTP_REQUEST_ID switches the default requestid middleware: on unless the key
+// is explicitly false.
 func TestRequestIDEnabled(t *testing.T) {
-	t.Run("default on when unset", func(t *testing.T) {
-		c := &MockConfig{}
-		c.On("Has", "HTTP_REQUEST_ID").Return(false)
-		assert.True(t, requestIDEnabled(c))
-	})
-	t.Run("explicit true", func(t *testing.T) {
-		c := &MockConfig{}
-		c.On("Has", "HTTP_REQUEST_ID").Return(true)
-		c.On("GetBool", "HTTP_REQUEST_ID").Return(true)
-		assert.True(t, requestIDEnabled(c))
-	})
-	t.Run("explicit false disables", func(t *testing.T) {
-		c := &MockConfig{}
-		c.On("Has", "HTTP_REQUEST_ID").Return(true)
-		c.On("GetBool", "HTTP_REQUEST_ID").Return(false)
-		assert.False(t, requestIDEnabled(c))
-	})
+	enabled := func(env map[string]any) bool {
+		s := defaultSettings(defaultErrorHandler())
+		s.applyEnv(newFakeConfig(env))
+		return s.requestIDEnabled
+	}
+
+	assert.True(t, enabled(nil), "default on when unset")
+	assert.True(t, enabled(map[string]any{"HTTP_REQUEST_ID": true}), "explicit true")
+	assert.False(t, enabled(map[string]any{"HTTP_REQUEST_ID": false}), "explicit false disables")
 }

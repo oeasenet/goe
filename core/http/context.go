@@ -107,12 +107,6 @@ func requestIDHeader(c fiber.Ctx) string {
 	return fiber.HeaderXRequestID
 }
 
-// requestIDEnabled reports whether GOE should register the default requestid
-// middleware. It is on unless HTTP_REQUEST_ID is explicitly set to false.
-func requestIDEnabled(config contract.Config) bool {
-	return !config.Has("HTTP_REQUEST_ID") || config.GetBool("HTTP_REQUEST_ID")
-}
-
 // GetApp retrieves application from the context
 func GetApp(c fiber.Ctx) contract.Application {
 	return GetServices(c).App
