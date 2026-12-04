@@ -635,6 +635,51 @@ func TestMutex_RetryDelay(t *testing.T) {
 	assert.True(t, delay2 <= DefaultRetryDelayMax)
 }
 
+// TestMutex_RetryDelayHonoursConfiguredDelay guards the documented default.
+// The backoff was capped at DefaultRetryDelayMax (250ms) whatever the mutex
+// was configured with, so the 500ms default and any LOCK_DEFAULT_RETRY_DELAY
+// above 250ms were cut to 250ms: a contended Lock retried twice as often as
+// configured and gave up in half the time.
+func TestMutex_RetryDelayHonoursConfiguredDelay(t *testing.T) {
+	for _, configured := range []time.Duration{500 * time.Millisecond, 2 * time.Second} {
+		mutex := NewMutex("test:lock:retry-configured", nil, &testLogger{},
+			contract.WithRetryDelay(configured),
+		)
+
+		// The jitter is ±25%, and it is random: sample every attempt of a
+		// default-sized retry budget several times over.
+		for range 20 {
+			for attempt := range 32 {
+				delay := mutex.calculateRetryDelay(attempt)
+				assert.GreaterOrEqual(t, delay, configured-configured/4,
+					"attempt %d waited %v with a configured delay of %v", attempt, delay, configured)
+				assert.LessOrEqual(t, delay, configured+configured/4,
+					"attempt %d waited %v with a configured delay of %v", attempt, delay, configured)
+			}
+		}
+	}
+}
+
+// TestMutex_RetryDelayBacksOffBelowCeiling pins the behaviour the fix must
+// not change: a delay shorter than DefaultRetryDelayMax still grows by 1.5x
+// per attempt until it reaches that ceiling.
+func TestMutex_RetryDelayBacksOffBelowCeiling(t *testing.T) {
+	mutex := NewMutex("test:lock:retry-backoff", nil, &testLogger{},
+		contract.WithRetryDelay(50*time.Millisecond),
+	)
+
+	for range 20 {
+		first := mutex.calculateRetryDelay(0)
+		assert.GreaterOrEqual(t, first, 37*time.Millisecond)
+		assert.LessOrEqual(t, first, 63*time.Millisecond)
+
+		// 50ms * 1.5^10 is far past the ceiling, so this is the ceiling ±25%.
+		late := mutex.calculateRetryDelay(10)
+		assert.GreaterOrEqual(t, late, DefaultRetryDelayMax-DefaultRetryDelayMax/4)
+		assert.LessOrEqual(t, late, DefaultRetryDelayMax+DefaultRetryDelayMax/4)
+	}
+}
+
 // TestMutex_ClockDrift tests clock drift compensation
 func TestMutex_ClockDrift(t *testing.T) {
 	requireRedis(t)

@@ -61,10 +61,14 @@ const (
 	// This accounts for clock drift between different machines.
 	DefaultClockDriftFactor = 0.01
 
-	// DefaultRetryDelayBase is the base retry delay.
+	// DefaultRetryDelayBase is the retry delay used when a mutex is created
+	// with a RetryDelay of zero.
 	DefaultRetryDelayBase = 50 * time.Millisecond
 
-	// DefaultRetryDelayMax is the maximum retry delay.
+	// DefaultRetryDelayMax is the ceiling the retry backoff grows to when the
+	// configured delay is shorter than it. A configured delay at or above
+	// this value is used unchanged: the ceiling limits the growth, it never
+	// shortens the delay that was asked for.
 	DefaultRetryDelayMax = 250 * time.Millisecond
 
 	// MinLockValidity is the minimum lock validity time to be considered valid.
@@ -490,6 +494,10 @@ func (m *Mutex) extendOnPools(ctx context.Context, expiry time.Duration) int {
 // calculateRetryDelay calculates the retry delay with random jitter.
 // This helps prevent thundering herd problems when multiple clients
 // are competing for the same lock.
+//
+// The delay starts at the configured RetryDelay and grows by 1.5x per attempt
+// until it reaches DefaultRetryDelayMax; a configured delay at or above that
+// ceiling is used as it is on every attempt. ±25% jitter is applied last.
 func (m *Mutex) calculateRetryDelay(attempt int) time.Duration {
 	// Use custom delay function if provided
 	if m.options.RetryDelayFunc != nil {
@@ -502,8 +510,14 @@ func (m *Mutex) calculateRetryDelay(attempt int) time.Duration {
 		baseDelay = DefaultRetryDelayBase
 	}
 
-	// Add exponential backoff with cap
-	delay := min(time.Duration(float64(baseDelay)*math.Pow(1.5, float64(attempt))), DefaultRetryDelayMax)
+	// Exponential backoff up to the ceiling. The ceiling never sits below the
+	// configured delay: it limits how far the backoff grows, it does not
+	// shorten a delay the caller asked for.
+	ceiling := max(DefaultRetryDelayMax, baseDelay)
+	delay := ceiling
+	if grown := float64(baseDelay) * math.Pow(1.5, float64(attempt)); grown < float64(ceiling) {
+		delay = time.Duration(grown)
+	}
 
 	// Add random jitter (±25%)
 	jitter := time.Duration(mrand.Int64N(int64(delay / 2)))
