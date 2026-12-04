@@ -139,13 +139,20 @@ func (c *Config) OTLPHeaders() map[string]string {
 	return result
 }
 
-// Propagators returns the list of propagators to use
+// Propagators returns the list of propagators to use: the comma-separated
+// names in OTEL_PROPAGATORS, trimmed and without the empty ones, or
+// tracecontext and baggage when there is none.
 func (c *Config) Propagators() []string {
-	propagators := c.config.GetString("OTEL_PROPAGATORS")
-	if propagators == "" {
+	var names []string
+	for name := range strings.SplitSeq(c.config.GetString("OTEL_PROPAGATORS"), ",") {
+		if name = strings.TrimSpace(name); name != "" {
+			names = append(names, name)
+		}
+	}
+	if len(names) == 0 {
 		return []string{"tracecontext", "baggage"}
 	}
-	return strings.Split(propagators, ",")
+	return names
 }
 
 // ResourceAttributes returns additional resource attributes

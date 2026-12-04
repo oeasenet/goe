@@ -3,6 +3,7 @@ package otel
 import (
 	"context"
 	"fmt"
+	"slices"
 
 	"go.oease.dev/goe/v2/contract"
 	"go.opentelemetry.io/otel"
@@ -49,7 +50,7 @@ func NewProvider(ctx context.Context, config *Config, logger contract.Logger) (*
 	)
 
 	// Create propagator
-	propagator := createPropagator(config)
+	propagator := createPropagator(config, logger)
 
 	// Set global providers
 	otel.SetTracerProvider(tp)
@@ -176,10 +177,12 @@ func createSampler(config *Config) sdktrace.Sampler {
 	}
 }
 
-// createPropagator creates a text map propagator based on configuration
-func createPropagator(config *Config) propagation.TextMapPropagator {
+// createPropagator creates a text map propagator based on configuration. A
+// name it does not support is left out, with one warning per name.
+func createPropagator(config *Config, logger contract.Logger) propagation.TextMapPropagator {
 	propagators := config.Propagators()
 	var props []propagation.TextMapPropagator
+	var unsupported []string
 
 	for _, p := range propagators {
 		switch p {
@@ -187,6 +190,14 @@ func createPropagator(config *Config) propagation.TextMapPropagator {
 			props = append(props, propagation.TraceContext{})
 		case "baggage":
 			props = append(props, propagation.Baggage{})
+		default:
+			if !slices.Contains(unsupported, p) {
+				unsupported = append(unsupported, p)
+				logger.Warn("Unsupported propagator in OTEL_PROPAGATORS ignored",
+					"propagator", p,
+					"supported", "tracecontext, baggage",
+				)
+			}
 		}
 	}
 

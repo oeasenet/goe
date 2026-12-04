@@ -413,6 +413,14 @@ func TestConfig_Propagators(t *testing.T) {
 	propagators2 := config2.Propagators()
 	assert.Contains(t, propagators2, "tracecontext")
 	assert.Contains(t, propagators2, "b3")
+
+	// Names are trimmed and empty ones dropped
+	cfg.values["OTEL_PROPAGATORS"] = " tracecontext , baggage,, "
+	assert.Equal(t, []string{"tracecontext", "baggage"}, NewConfig(cfg).Propagators())
+
+	// Nothing but separators is the same as unset
+	cfg.values["OTEL_PROPAGATORS"] = " , "
+	assert.Equal(t, []string{"tracecontext", "baggage"}, NewConfig(cfg).Propagators())
 }
 
 func TestConfig_ResourceAttributes(t *testing.T) {
@@ -591,7 +599,7 @@ func TestCreatePropagator_Default(t *testing.T) {
 	cfg := newTestConfig()
 	config := NewConfig(cfg)
 
-	propagator := createPropagator(config)
+	propagator := createPropagator(config, &testLogger{t: t})
 	assert.NotNil(t, propagator)
 }
 
@@ -600,7 +608,7 @@ func TestCreatePropagator_Custom(t *testing.T) {
 	cfg.values["OTEL_PROPAGATORS"] = "tracecontext,baggage"
 	config := NewConfig(cfg)
 
-	propagator := createPropagator(config)
+	propagator := createPropagator(config, &testLogger{t: t})
 	assert.NotNil(t, propagator)
 }
 
@@ -610,7 +618,7 @@ func TestCreatePropagator_Empty(t *testing.T) {
 	config := NewConfig(cfg)
 
 	// Should return default propagators for unknown types
-	propagator := createPropagator(config)
+	propagator := createPropagator(config, &testLogger{t: t})
 	assert.NotNil(t, propagator)
 }
 
