@@ -375,3 +375,14 @@ func TestConfigWrapper_StringOverrideOnAForeignBase(t *testing.T) {
 	assert.Equal(t, 8080, wrapped.GetInt("PORT"))
 	assert.Zero(t, wrapped.GetInt("BAD"))
 }
+
+// A slice override reads as the text the environment would hold for it: the
+// items separated by commas, which GetStringSlice splits back into the slice.
+func TestConfigWrapper_SliceOverrideReadsAsCommaSeparatedText(t *testing.T) {
+	w := NewConfigWrapper(New(), map[string]any{
+		"HOSTS": []string{"a:6379", "b:6379"},
+	})
+
+	assert.Equal(t, "a:6379,b:6379", w.GetString("HOSTS"))
+	assert.Equal(t, []string{"a:6379", "b:6379"}, w.GetStringSlice("HOSTS"))
+}
