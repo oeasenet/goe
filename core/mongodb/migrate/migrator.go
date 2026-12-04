@@ -354,8 +354,11 @@ func (m *Migrator) Redo(ctx context.Context, steps int) (*MigrationResult, error
 	// Then, reapply
 	upResult, err := m.Up(ctx)
 	if err != nil {
-		// Combine results
-		downResult.Applied = upResult.Applied
+		// Combine results. Up returns no result when it could not start at
+		// all (lock not acquired, dirty state, state store unreachable).
+		if upResult != nil {
+			downResult.Applied = upResult.Applied
+		}
 		downResult.Duration = time.Since(start)
 		return downResult, err
 	}
