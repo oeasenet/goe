@@ -156,7 +156,7 @@ func postSignup(t *testing.T, app *fiber.App, body, accept string) (int, string)
 	}
 	resp, err := app.Test(req)
 	require.NoError(t, err)
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 	b, err := io.ReadAll(resp.Body)
 	require.NoError(t, err)
 	return resp.StatusCode, string(b)
@@ -220,7 +220,7 @@ func TestErrorHandler_RawValidatorErrorsAre400(t *testing.T) {
 	req.Header.Set(fiber.HeaderAccept, fiber.MIMEApplicationJSON)
 	resp, err := app.Test(req)
 	require.NoError(t, err)
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 
 	assert.Equal(t, fiber.StatusBadRequest, resp.StatusCode)
 	b, _ := io.ReadAll(resp.Body)
@@ -237,7 +237,7 @@ func TestErrorHandler_OtherErrorsStay500(t *testing.T) {
 	req.Header.Set(fiber.HeaderAccept, fiber.MIMEApplicationJSON)
 	resp, err := app.Test(req)
 	require.NoError(t, err)
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 
 	assert.Equal(t, fiber.StatusInternalServerError, resp.StatusCode)
 }
@@ -251,7 +251,7 @@ func TestErrorHandler_FiberErrorsKeepTheirStatus(t *testing.T) {
 	req := httptest.NewRequest("GET", "/teapot", nil)
 	resp, err := app.Test(req)
 	require.NoError(t, err)
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 
 	assert.Equal(t, fiber.StatusTeapot, resp.StatusCode)
 }
@@ -285,7 +285,7 @@ func TestErrorHandler_QueryValidationIs400(t *testing.T) {
 	req.Header.Set(fiber.HeaderAccept, fiber.MIMEApplicationJSON)
 	resp, err := app.Test(req)
 	require.NoError(t, err)
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 
 	assert.Equal(t, fiber.StatusBadRequest, resp.StatusCode)
 }
