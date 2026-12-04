@@ -5,6 +5,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/gofiber/fiber/v3"
@@ -464,4 +465,82 @@ func TestSPA_ExcludedPrefixPassesThrough(t *testing.T) {
 
 	_, body = status(t, app, "/apiary")
 	assert.Contains(t, body, "index", "prefixes match whole segments")
+}
+
+// The app's HTML answers navigation, which is GET or HEAD. A POST or DELETE to
+// a path that matches no route must reach the next handler, not come back as
+// 200 with the index.
+func TestSPA_OnlyGetAndHeadAreServed(t *testing.T) {
+	tmpDir := createTestSPAStructure(t)
+	defer func() { _ = os.RemoveAll(tmpDir) }()
+
+	app := fiber.New()
+	app.Use(New(Config{Root: tmpDir}))
+
+	for _, method := range []string{fiber.MethodPost, fiber.MethodPut, fiber.MethodPatch, fiber.MethodDelete} {
+		for _, path := range []string{"/dashboard", "/assets/js/app.js"} {
+			resp, err := app.Test(httptest.NewRequest(method, path, nil))
+			require.NoError(t, err)
+			assert.NotEqual(t, fiber.StatusOK, resp.StatusCode, "%s %s", method, path)
+		}
+	}
+
+	for _, method := range []string{fiber.MethodGet, fiber.MethodHead} {
+		resp, err := app.Test(httptest.NewRequest(method, "/dashboard", nil))
+		require.NoError(t, err)
+		assert.Equal(t, fiber.StatusOK, resp.StatusCode, method)
+	}
+}
+
+func TestSPA_ByteRange(t *testing.T) {
+	tmpDir := createTestSPAStructure(t)
+	defer func() { _ = os.RemoveAll(tmpDir) }()
+
+	rangeRequest := func(app *fiber.App) (int, string) {
+		req := httptest.NewRequest(fiber.MethodGet, "/assets/js/app.js", nil)
+		req.Header.Set(fiber.HeaderRange, "bytes=0-6")
+		resp, err := app.Test(req)
+		require.NoError(t, err)
+		body, err := io.ReadAll(resp.Body)
+		require.NoError(t, err)
+		return resp.StatusCode, string(body)
+	}
+
+	on := fiber.New()
+	on.Use(New(Config{Root: tmpDir, ByteRange: true}))
+	status, body := rangeRequest(on)
+	assert.Equal(t, fiber.StatusPartialContent, status)
+	assert.Equal(t, "console", body)
+
+	off := fiber.New()
+	off.Use(New(Config{Root: tmpDir}))
+	status, body = rangeRequest(off)
+	assert.Equal(t, fiber.StatusOK, status, "ranges stay off unless asked for")
+	assert.Equal(t, `console.log("app");`, body)
+}
+
+func TestSPA_Compress(t *testing.T) {
+	tmpDir := createTestSPAStructure(t)
+	defer func() { _ = os.RemoveAll(tmpDir) }()
+
+	// Large and repetitive, so a compressed copy is smaller and worth sending.
+	script := strings.Repeat(`console.log("a line of the bundle");`+"\n", 400)
+	require.NoError(t, os.WriteFile(filepath.Join(tmpDir, "assets", "js", "bundle.js"), []byte(script), 0o644))
+
+	encoding := func(app *fiber.App) string {
+		req := httptest.NewRequest(fiber.MethodGet, "/assets/js/bundle.js", nil)
+		req.Header.Set(fiber.HeaderAcceptEncoding, "gzip")
+		resp, err := app.Test(req)
+		require.NoError(t, err)
+		require.Equal(t, fiber.StatusOK, resp.StatusCode)
+		return resp.Header.Get(fiber.HeaderContentEncoding)
+	}
+
+	on := fiber.New()
+	on.Use(New(Config{Root: tmpDir, Compress: true}))
+	assert.Equal(t, "gzip", encoding(on))
+
+	off := fiber.New()
+	off.Use(New(Config{Root: tmpDir}))
+	assert.Empty(t, encoding(off), "files are sent as they are unless Compress is set")
 }

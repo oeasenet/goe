@@ -13,7 +13,8 @@ import (
 // New creates a new SPA serving middleware handler.
 //
 // This middleware serves static files and falls back to serving an index file
-// for client-side routing in Single Page Applications (SPAs).
+// for client-side routing in Single Page Applications (SPAs). It answers GET
+// and HEAD; other methods pass to the next handler.
 //
 // Usage example:
 //
@@ -45,9 +46,14 @@ func New(config ...Config) fiber.Handler {
 	}
 	cfg.Root = absRoot
 
-	// Create a static file handler with the configuration
-	// Note: This is a simplified approach. In production, you might want to use
-	// the actual static middleware with proper configuration
+	// How files are sent. MaxAge stays out of it: only static files carry the
+	// Cache-Control header, never the index.
+	sendFile := fiber.SendFile{
+		Compress:      cfg.Compress,
+		ByteRange:     cfg.ByteRange,
+		CacheDuration: cfg.CacheDuration,
+	}
+
 	serveStatic := func(c fiber.Ctx, filePath string) error {
 		// Set cache control headers if MaxAge is specified
 		if cfg.MaxAge > 0 {
@@ -55,7 +61,7 @@ func New(config ...Config) fiber.Handler {
 		}
 
 		// Serve the file
-		return c.SendFile(filePath)
+		return c.SendFile(filePath, sendFile)
 	}
 
 	// Determine the fallback file
@@ -67,6 +73,13 @@ func New(config ...Config) fiber.Handler {
 	return func(c fiber.Ctx) error {
 		// Don't execute middleware if Next returns true
 		if cfg.Next != nil && cfg.Next(c) {
+			return c.Next()
+		}
+
+		// Files and the index answer navigation and asset requests, which are
+		// GET or HEAD. Any other method is left to the next handler, so a
+		// POST to a path no route matches is not answered 200 with the index.
+		if method := c.Method(); method != fiber.MethodGet && method != fiber.MethodHead {
 			return c.Next()
 		}
 
@@ -106,7 +119,7 @@ func New(config ...Config) fiber.Handler {
 		}
 
 		// Serve the index file
-		return c.SendFile(indexPath)
+		return c.SendFile(indexPath, sendFile)
 	}
 }
 

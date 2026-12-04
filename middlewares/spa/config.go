@@ -51,17 +51,22 @@ type Config struct {
 	// Optional. Default: 0
 	MaxAge int
 
-	// Browse enables directory browsing when a directory is requested.
+	// Browse is accepted for compatibility and has no effect: the middleware
+	// never lists a directory. A request for one is answered with the index.
 	//
 	// Optional. Default: false
 	Browse bool
 
-	// ByteRange enables byte range requests for static files.
+	// ByteRange enables byte range requests, which media seeking and resumed
+	// downloads need. A request for several ranges gets the whole file.
 	//
 	// Optional. Default: false
 	ByteRange bool
 
-	// Compress enables gzip compression for static files.
+	// Compress sends files gzip, brotli or zstd encoded to clients that accept
+	// it. The compressed copies are cached as files next to the originals, so
+	// Root must be writable for it to take effect; where it is not, files are
+	// sent as they are.
 	//
 	// Optional. Default: false
 	Compress bool
