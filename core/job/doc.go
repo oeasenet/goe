@@ -19,7 +19,9 @@
 // While events are fire-and-forget pub/sub messages, jobs provide:
 //
 //   - Persistent state tracking (pending → running → completed/failed)
-//   - Guaranteed at-least-once delivery
+//   - Delivery to a worker, with retries when the handler fails. A job that a
+//     worker had taken when its process was killed is not picked up again:
+//     nothing reads the processing list back yet
 //   - Scheduling and delayed execution
 //   - Retry logic with backoff
 //   - Unique job constraints

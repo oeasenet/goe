@@ -729,10 +729,10 @@ username and password.
 | Variable | Type | Default | Description |
 |----------|------|---------|-------------|
 | `JOB_CONCURRENCY` | int | `5` | Number of concurrent workers per queue |
-| `JOB_MAX_CONCURRENCY` | int | `100` | Maximum total concurrent workers |
+| `JOB_MAX_CONCURRENCY` | int | `100` | Not implemented: nothing limits the total; each served queue gets `JOB_CONCURRENCY` workers |
 | `JOB_POLL_INTERVAL` | duration | `1s` | How often to poll for new jobs |
 | `JOB_SHUTDOWN_TIMEOUT` | duration | `30s` | Timeout for graceful shutdown |
-| `JOB_HEARTBEAT_INTERVAL` | duration | `15s` | Worker heartbeat interval |
+| `JOB_HEARTBEAT_INTERVAL` | duration | `15s` | Not implemented: workers send no heartbeat |
 | `JOB_KEY_PREFIX` | string | `goe:job:` | Prefix for all job-related Redis keys |
 
 ### Job Settings
@@ -740,6 +740,7 @@ username and password.
 | Variable | Type | Default | Description |
 |----------|------|---------|-------------|
 | `JOB_DEFAULT_QUEUE` | string | `default` | Default queue name |
+| `JOB_QUEUES` | []string | - | Comma-separated queues this instance serves from start, besides the default queue (`job.WithQueues`). An undeclared queue is served only once this process dispatches to it or registers a schedule on it, so declare the queues of an instance that only consumes |
 | `JOB_DEFAULT_MAX_ATTEMPTS` | int | `3` | Default maximum retry attempts |
 | `JOB_DEFAULT_TIMEOUT` | duration | `30m` | Default job execution timeout |
 | `JOB_RETRY_BACKOFF` | duration | `1s` | Initial retry backoff duration |
@@ -752,7 +753,7 @@ username and password.
 | Variable | Type | Default | Description |
 |----------|------|---------|-------------|
 | `JOB_SCHEDULER_ENABLED` | bool | `true` | Enable the job scheduler |
-| `JOB_SCHEDULER_INTERVAL` | duration | `1s` | How often to check for scheduled jobs |
+| `JOB_SCHEDULER_INTERVAL` | duration | `1s` | How often each instance checks its schedules. Every instance checks; an occurrence is claimed atomically, so it is dispatched once |
 
 ### Dead Letter Queue
 
@@ -765,7 +766,7 @@ username and password.
 
 | Variable | Type | Default | Description |
 |----------|------|---------|-------------|
-| `JOB_METRICS_ENABLED` | bool | `true` | Enable job metrics collection |
+| `JOB_METRICS_ENABLED` | bool | `true` | Not implemented: the job module records no metrics of its own |
 
 ---
 
@@ -807,7 +808,7 @@ username and password.
 | Variable | Type | Default | Description |
 |----------|------|---------|-------------|
 | `CACHE_DRIVER` | string | `memory` | Cache backend: `memory`, `redis`, `badger`, `bbolt`, or a custom driver registered with `cache.WithCustomDriver`. Unregistered values are rejected at startup |
-| `CACHE_PREFIX` | string | `{APP_NAME}` | Prefix for all cache keys |
+| `CACHE_PREFIX` | string | `{APP_NAME}` | Prefix for all cache keys (`<prefix>:<key>`). Falls back to `APP_NAME` when that is set; with neither set there is no prefix. On redis, `Flush()` deletes only the keys under the prefix, and with no prefix it empties the whole Redis database, so set one when the database is shared with jobs or locks |
 | `CACHE_TTL` | duration | - | Default TTL, applied when a caller passes `ttl == 0` to `Set`/`Add`/`Remember`. Unset means `ttl == 0` stores without expiration |
 
 > **Removed in v2.5:** multi-store support. `CACHE_STORE` and per-store
@@ -951,7 +952,7 @@ The connection URL scheme determines the mode:
 |----------|------|---------|-------------|
 | `LOCK_DEFAULT_EXPIRY` | duration | `8s` | Default lock expiration time |
 | `LOCK_DEFAULT_TRIES` | int | `32` | Default number of acquisition attempts |
-| `LOCK_DEFAULT_RETRY_DELAY` | duration | `500ms` | Default delay between retries |
+| `LOCK_DEFAULT_RETRY_DELAY` | duration | `500ms` | Default delay between acquisition attempts (with ±25% jitter). With the default 32 tries, `Lock` on a contended lock gives up after about 16s |
 | `LOCK_DEFAULT_DRIFT_FACTOR` | float | `0.01` | Clock drift factor for Redlock |
 | `LOCK_KEY_PREFIX` | string | `lock:` | Prefix for all lock keys |
 | `LOCK_POOL_SIZE` | int | `10` | Redis connection pool size |
