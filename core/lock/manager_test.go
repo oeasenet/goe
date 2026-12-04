@@ -2,8 +2,11 @@ package lock
 
 import (
 	"context"
+	"runtime"
+	"strconv"
 	"testing"
 	"time"
+	"weak"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -211,6 +214,45 @@ func TestManager_Stats(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, int64(0), stats.ActiveLocks)
 	assert.Equal(t, int64(1), stats.TotalReleased)
+}
+
+// TestManager_NewMutexDoesNotRetainMutexes guards a leak. The manager stored
+// every mutex it handed out in a map keyed by lock name that nothing read and
+// nothing deleted from, so an application locking per entity ("user:123",
+// "order:9f2c…") grew that map for as long as the process lived.
+func TestManager_NewMutexDoesNotRetainMutexes(t *testing.T) {
+	// No pools and no Redis: creating a mutex touches neither.
+	manager := &Manager{config: DefaultConfig(), logger: &testLogger{}}
+
+	// The mutexes are created in a helper so that no local variable of this
+	// frame keeps one alive.
+	handles := func() []weak.Pointer[Mutex] {
+		out := make([]weak.Pointer[Mutex], 0, 100)
+		for i := range 100 {
+			mutex := manager.NewMutex("user:" + strconv.Itoa(i))
+			out = append(out, weak.Make(mutex.(*trackedMutex).Mutex))
+		}
+		return out
+	}()
+
+	collected := func() bool {
+		runtime.GC()
+		for _, h := range handles {
+			if h.Value() != nil {
+				return false
+			}
+		}
+		return true
+	}
+
+	deadline := time.Now().Add(10 * time.Second)
+	for !collected() {
+		if time.Now().After(deadline) {
+			t.Fatal("mutexes are still reachable after the caller dropped them: the manager retains them")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	runtime.KeepAlive(manager)
 }
 
 func TestManager_Close(t *testing.T) {

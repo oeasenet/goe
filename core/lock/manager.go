@@ -7,7 +7,6 @@ import (
 	"net/url"
 	"strconv"
 	"strings"
-	"sync"
 	"sync/atomic"
 	"time"
 
@@ -37,10 +36,6 @@ type Manager struct {
 	totalAcquired atomic.Int64
 	totalReleased atomic.Int64
 	totalFailed   atomic.Int64
-
-	// Mutex management
-	mutexes map[string]*Mutex
-	mu      sync.RWMutex
 
 	ctx    context.Context
 	cancel context.CancelFunc
@@ -79,13 +74,12 @@ func NewManager(config *Config, logger contract.Logger) (*Manager, error) {
 	ctx, cancel = context.WithCancel(context.Background())
 
 	manager := &Manager{
-		pools:   pools,
-		config:  config,
-		logger:  logger,
-		mode:    mode,
-		mutexes: make(map[string]*Mutex),
-		ctx:     ctx,
-		cancel:  cancel,
+		pools:  pools,
+		config: config,
+		logger: logger,
+		mode:   mode,
+		ctx:    ctx,
+		cancel: cancel,
 	}
 
 	logger.Info("Lock manager initialized",
@@ -396,13 +390,9 @@ func (m *Manager) NewMutex(name string, opts ...contract.MutexOption) contract.M
 	// User options override defaults
 	allOpts := append(defaultOpts, opts...)
 
-	// Create mutex with all pools
+	// Create mutex with all pools. The manager keeps no reference to it: a
+	// mutex lives exactly as long as its caller holds it.
 	mutex := NewMutex(fullName, m.pools, m.logger, allOpts...)
-
-	// Store reference for tracking
-	m.mu.Lock()
-	m.mutexes[fullName] = mutex
-	m.mu.Unlock()
 
 	// Wrap with stats tracking
 	return &trackedMutex{
