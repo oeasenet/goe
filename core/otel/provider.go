@@ -6,6 +6,7 @@ import (
 
 	"go.oease.dev/goe/v2/contract"
 	"go.opentelemetry.io/otel"
+	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/exporters/otlp/otlptrace/otlptracegrpc"
 	"go.opentelemetry.io/otel/exporters/stdout/stdouttrace"
 	"go.opentelemetry.io/otel/propagation"
@@ -97,23 +98,27 @@ func (p *Provider) ForceFlush(ctx context.Context) error {
 
 // createResource creates an OpenTelemetry resource
 func createResource(ctx context.Context, config *Config) (*resource.Resource, error) {
-	attrs := []resource.Option{
+	var attrs []resource.Option
+
+	// Custom resource attributes, all as strings. They come first: a later
+	// option wins, so the service name and version resolved by the config
+	// are not replaced by a service.name given here.
+	if customAttrs := config.ResourceAttributes(); len(customAttrs) > 0 {
+		custom := make([]attribute.KeyValue, 0, len(customAttrs))
+		for key, value := range customAttrs {
+			custom = append(custom, attribute.String(key, value))
+		}
+		attrs = append(attrs, resource.WithAttributes(custom...))
+	}
+
+	attrs = append(attrs,
 		resource.WithAttributes(
 			semconv.ServiceName(config.ServiceName()),
 			semconv.ServiceVersion(config.ServiceVersion()),
 		),
 		resource.WithHost(),
 		resource.WithTelemetrySDK(),
-	}
-
-	// Add custom resource attributes
-	if customAttrs := config.ResourceAttributes(); len(customAttrs) > 0 {
-		for key, value := range customAttrs {
-			// Note: For simplicity, treating all custom attributes as strings
-			_ = key
-			_ = value
-		}
-	}
+	)
 
 	return resource.New(ctx, attrs...)
 }
