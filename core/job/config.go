@@ -31,6 +31,14 @@ type Config struct {
 	ShutdownTimeout   time.Duration // Timeout for graceful shutdown
 	HeartbeatInterval time.Duration // Worker heartbeat interval
 
+	// Queues are the queues this instance serves from start, in addition to
+	// DefaultQueue: workers consume them and delayed or retried jobs on them
+	// are promoted as soon as the manager runs. A queue that is not declared
+	// is served only from the first Dispatch or RegisterSchedule that names
+	// it in this process, so an instance that only consumes — or one that
+	// has just restarted — needs its queues declared here.
+	Queues []string
+
 	// Job settings
 	DefaultQueue       string        // Default queue name
 	DefaultMaxAttempts int           // Default maximum retry attempts
@@ -163,6 +171,11 @@ func LoadConfig(config contract.Config) *Config {
 	}
 	if heartbeatInterval := config.GetDuration("JOB_HEARTBEAT_INTERVAL"); heartbeatInterval > 0 {
 		cfg.HeartbeatInterval = heartbeatInterval
+	}
+
+	// Queues served from start, comma-separated
+	if queues := config.GetStringSlice("JOB_QUEUES"); len(queues) > 0 {
+		cfg.Queues = queues
 	}
 
 	// Job settings

@@ -258,6 +258,7 @@ func TestRegisterScheduleValidation(t *testing.T) {
 		config:    cfg,
 		logger:    &nopLogger{},
 		schedules: make(map[string]*contract.ScheduledJob),
+		stats:     &managerStats{queueStats: make(map[string]*queueStatsInternal)},
 	}
 
 	handler := contract.JobHandlerFunc(func(ctx context.Context, j contract.Job) error {
@@ -292,6 +293,7 @@ func TestUnregisterSchedule(t *testing.T) {
 		config:    DefaultConfig(),
 		logger:    &nopLogger{},
 		schedules: make(map[string]*contract.ScheduledJob),
+		stats:     &managerStats{queueStats: make(map[string]*queueStatsInternal)},
 	}
 
 	handler := contract.JobHandlerFunc(func(ctx context.Context, j contract.Job) error {

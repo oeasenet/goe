@@ -16,6 +16,7 @@ func newRegistryOnlyManager() *Manager {
 		config:    DefaultConfig(),
 		logger:    &nopLogger{},
 		schedules: make(map[string]*contract.ScheduledJob),
+		stats:     &managerStats{queueStats: make(map[string]*queueStatsInternal)},
 	}
 }
 

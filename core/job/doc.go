@@ -143,6 +143,7 @@
 //	JOB_REDIS_USERNAME=svc             # Redis username (environment-only)
 //	JOB_REDIS_PASSWORD=secret          # Redis password (environment-only)
 //	JOB_CONCURRENCY=5                  # Workers per queue
+//	JOB_QUEUES=emails,reports          # Queues served from start, besides the default
 //	JOB_DEFAULT_QUEUE=default          # Default queue name
 //	JOB_DEFAULT_MAX_ATTEMPTS=3         # Default retry attempts
 //	JOB_RETRY_BACKOFF=1s               # Initial retry delay
@@ -182,19 +183,33 @@
 //
 // # Multiple Queues
 //
-// Use named queues to prioritize different job types:
+// Use named queues to keep different job types apart, so that a backlog of
+// one does not delay the other:
 //
-//	// High priority - more workers
 //	goe.Job().Dispatch(ctx,
 //	    job.NewJob("urgent-notification", data).OnQueue("high").Build(),
 //	)
 //
-//	// Low priority - fewer workers
 //	goe.Job().Dispatch(ctx,
 //	    job.NewJob("generate-report", data).OnQueue("low").Build(),
 //	)
 //
-// Configure workers per queue in your application startup if needed.
+// Every queue an instance serves gets the same number of workers,
+// JOB_CONCURRENCY; there is no per-queue worker count.
+//
+// An instance serves the default queue, the queues declared with JOB_QUEUES
+// (comma-separated) or job.WithQueues, the queue of every schedule it
+// registers, and any queue it dispatches to itself. Declare the queues: an
+// instance that only consumes — a worker replica next to web replicas that
+// dispatch — never learns about a queue otherwise, and after a restart the
+// delayed and retried jobs of an undeclared queue wait until the new process
+// happens to dispatch to it.
+//
+//	JOB_QUEUES=high,low
+//
+//	goe.New(goe.Options{
+//	    Job: []job.Option{job.WithQueues("high", "low")},
+//	})
 //
 // # Error Handling and Retries
 //

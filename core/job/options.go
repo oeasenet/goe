@@ -184,6 +184,27 @@ func WithHeartbeatInterval(d time.Duration) Option {
 	}
 }
 
+// WithQueues declares the queues this instance serves from start, in
+// addition to the default queue. Replaces JOB_QUEUES.
+//
+// Workers consume a declared queue, and delayed or retried jobs on it are
+// promoted, as soon as the manager starts. Without the declaration a queue is
+// served only from the first Dispatch or RegisterSchedule that names it in
+// this process — which never happens on an instance that only consumes, and
+// happens late on one that has just restarted.
+func WithQueues(names ...string) Option {
+	return func(s *settings) error {
+		if len(names) == 0 {
+			return errors.New("WithQueues: at least one queue is required")
+		}
+		if slices.Contains(names, "") {
+			return errors.New("WithQueues: queue name must not be empty")
+		}
+		s.cfg.Queues = slices.Clone(names)
+		return nil
+	}
+}
+
 // WithDefaultQueue sets the queue jobs are dispatched to when none is named.
 // Replaces JOB_DEFAULT_QUEUE.
 func WithDefaultQueue(name string) Option {

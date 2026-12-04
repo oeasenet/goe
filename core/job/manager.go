@@ -168,6 +168,18 @@ func newRedisClient(config *Config) (redis.UniversalClient, error) {
 	}), nil
 }
 
+// initialQueues returns the queues a manager serves from start: the default
+// queue, then the queues declared with JOB_QUEUES or WithQueues, each once.
+func initialQueues(config *Config) []string {
+	queues := []string{config.DefaultQueue}
+	for _, queue := range config.Queues {
+		if queue != "" && !slices.Contains(queues, queue) {
+			queues = append(queues, queue)
+		}
+	}
+	return queues
+}
+
 // NewManager creates a new job manager
 func NewManager(config *Config, logger contract.Logger) (*Manager, error) {
 	// Create Redis client
@@ -190,13 +202,28 @@ func NewManager(config *Config, logger contract.Logger) (*Manager, error) {
 		stopCh:      make(chan struct{}),
 		handlers:    make(map[string]contract.JobHandler),
 		schedules:   make(map[string]*contract.ScheduledJob),
-		totalQueues: []string{config.DefaultQueue},
+		totalQueues: initialQueues(config),
 		stats: &managerStats{
 			queueStats: make(map[string]*queueStatsInternal),
 		},
 	}
 
+	// The queues known from the start get their statistics entry the same
+	// way a queue tracked later does.
+	for _, queue := range m.totalQueues {
+		m.stats.queueStats[queue] = &queueStatsInternal{}
+	}
+
 	return m, nil
+}
+
+// queues returns a snapshot of the queues this manager serves. totalQueues
+// is appended to under workersMu by trackQueue, at any time and from any
+// goroutine, so every reader goes through here.
+func (m *Manager) queues() []string {
+	m.workersMu.Lock()
+	defer m.workersMu.Unlock()
+	return slices.Clone(m.totalQueues)
 }
 
 // RegisterHandler registers a handler for a job name
@@ -231,9 +258,9 @@ func (m *Manager) RegisterSchedule(job *contract.ScheduledJob) error {
 	}
 
 	m.schedulesMu.Lock()
-	defer m.schedulesMu.Unlock()
 
 	if _, exists := m.schedules[job.Name]; exists {
+		m.schedulesMu.Unlock()
 		return ErrScheduleExists
 	}
 
@@ -249,10 +276,21 @@ func (m *Manager) RegisterSchedule(job *contract.ScheduledJob) error {
 	}
 
 	m.schedules[job.Name] = job
+	queue := job.Queue
+	m.schedulesMu.Unlock()
+
+	// Serve the schedule's queue from now on. Its jobs may be waiting
+	// already — retried or delayed before a restart, or dispatched by
+	// another instance — and would otherwise wait until the scheduler in
+	// this process dispatches to the queue, which an instance with the
+	// scheduler switched off never does. Done outside schedulesMu: trackQueue
+	// takes workersMu and can start workers.
+	m.trackQueue(queue)
+
 	m.logger.Debug("Registered scheduled job",
 		"name", job.Name,
 		"schedule", job.Schedule.String(),
-		"queue", job.Queue,
+		"queue", queue,
 	)
 
 	return nil
@@ -492,7 +530,9 @@ func (m *Manager) Start(_ context.Context) error {
 	// by closing stopCh in Stop().
 	bgCtx := context.Background()
 
-	// Start workers for each queue
+	// Start workers for each queue known so far: the default queue, the
+	// declared ones (JOB_QUEUES / WithQueues) and those of the schedules and
+	// dispatches that came before Start. Later ones get theirs in trackQueue.
 	m.workersMu.Lock()
 	for _, queue := range m.totalQueues {
 		for i := 0; i < m.config.Concurrency; i++ {
@@ -503,6 +543,7 @@ func (m *Manager) Start(_ context.Context) error {
 			})
 		}
 	}
+	queues := slices.Clone(m.totalQueues)
 	m.workersMu.Unlock()
 
 	// Start scheduler if enabled
@@ -518,7 +559,7 @@ func (m *Manager) Start(_ context.Context) error {
 	})
 
 	m.logger.Info("Job manager started",
-		"queues", m.totalQueues,
+		"queues", queues,
 		"workers_per_queue", m.config.Concurrency,
 		"scheduler_enabled", m.config.SchedulerEnabled,
 	)
@@ -569,14 +610,25 @@ func (m *Manager) Health(ctx context.Context) error {
 
 // Stats returns job system statistics
 func (m *Manager) Stats(ctx context.Context) (*contract.JobStats, error) {
+	// The worker list, the queue list and the schedule map all grow while
+	// the manager runs, each under its own lock; read them the same way.
+	m.workersMu.Lock()
+	totalWorkers := len(m.workers)
+	queues := slices.Clone(m.totalQueues)
+	m.workersMu.Unlock()
+
+	m.schedulesMu.RLock()
+	registeredJobs := len(m.schedules)
+	m.schedulesMu.RUnlock()
+
 	stats := &contract.JobStats{
 		Queues: make(map[string]*contract.QueueStats),
 		Workers: &contract.WorkerStats{
-			Total:  len(m.workers),
+			Total:  totalWorkers,
 			Active: int(m.activeJobs.Load()),
 		},
 		Scheduler: &contract.SchedulerStats{
-			RegisteredJobs: len(m.schedules),
+			RegisteredJobs: registeredJobs,
 			Running:        m.running.Load() && m.config.SchedulerEnabled,
 		},
 	}
@@ -584,7 +636,7 @@ func (m *Manager) Stats(ctx context.Context) (*contract.JobStats, error) {
 	stats.Workers.Idle = stats.Workers.Total - stats.Workers.Active
 
 	// Get queue stats
-	for _, queue := range m.totalQueues {
+	for _, queue := range queues {
 		queueStats := &contract.QueueStats{Name: queue}
 
 		// Count pending jobs
@@ -806,7 +858,7 @@ func (m *Manager) runPromoter(ctx context.Context) {
 		case <-ticker.C:
 			now := fmt.Sprintf("%d", time.Now().UnixMilli())
 
-			for _, queue := range m.totalQueues {
+			for _, queue := range m.queues() {
 				scheduledKey := m.scheduledKey(queue)
 				queueKey := m.queueKey(queue)
 
@@ -871,7 +923,9 @@ func (m *Manager) replaceIfUnchanged(ctx context.Context, key string, read, upda
 	return swapped == 1, nil
 }
 
-// trackQueue ensures a queue is being watched
+// trackQueue ensures a queue is being watched: it joins the queues the
+// promoter and Stats go through, and when the manager is running its workers
+// are started. A queue that is already tracked is left as it is.
 func (m *Manager) trackQueue(queue string) {
 	m.workersMu.Lock()
 	defer m.workersMu.Unlock()

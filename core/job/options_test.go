@@ -8,6 +8,7 @@ import (
 	"github.com/redis/go-redis/v9"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	goeconfig "go.oease.dev/goe/v2/core/config"
 )
 
 // clientOptions extracts the resolved options from a client built by
@@ -168,6 +169,8 @@ func TestOptions_Validation(t *testing.T) {
 		{"WithPollInterval zero", WithPollInterval(0)},
 		{"WithShutdownTimeout zero", WithShutdownTimeout(0)},
 		{"WithHeartbeatInterval zero", WithHeartbeatInterval(0)},
+		{"WithQueues none", WithQueues()},
+		{"WithQueues blank name", WithQueues("emails", "")},
 		{"WithDefaultQueue empty", WithDefaultQueue("")},
 		{"WithDefaultMaxAttempts zero", WithDefaultMaxAttempts(0)},
 		{"WithDefaultTimeout zero", WithDefaultTimeout(0)},
@@ -197,6 +200,7 @@ func TestOptions_AllFieldsApply(t *testing.T) {
 		WithPollInterval(2 * time.Second),
 		WithShutdownTimeout(time.Minute),
 		WithHeartbeatInterval(30 * time.Second),
+		WithQueues("emails", "reports"),
 		WithDefaultQueue("critical"),
 		WithDefaultMaxAttempts(5),
 		WithDefaultTimeout(10 * time.Minute),
@@ -222,6 +226,7 @@ func TestOptions_AllFieldsApply(t *testing.T) {
 	assert.Equal(t, 2*time.Second, resolved.PollInterval)
 	assert.Equal(t, time.Minute, resolved.ShutdownTimeout)
 	assert.Equal(t, 30*time.Second, resolved.HeartbeatInterval)
+	assert.Equal(t, []string{"emails", "reports"}, resolved.Queues)
 	assert.Equal(t, "critical", resolved.DefaultQueue)
 	assert.Equal(t, 5, resolved.DefaultMaxAttempts)
 	assert.Equal(t, 10*time.Minute, resolved.DefaultTimeout)
@@ -234,6 +239,45 @@ func TestOptions_AllFieldsApply(t *testing.T) {
 	assert.False(t, resolved.DLQEnabled)
 	assert.Equal(t, 48*time.Hour, resolved.DLQTTL)
 	assert.False(t, resolved.MetricsEnabled)
+}
+
+// TestOptions_Queues covers the queues an instance declares up front:
+// JOB_QUEUES from the environment, WithQueues in code, code over environment.
+func TestOptions_Queues(t *testing.T) {
+	t.Run("none declared by default", func(t *testing.T) {
+		assert.Empty(t, LoadConfig(newMockConfig()).Queues)
+	})
+
+	t.Run("JOB_QUEUES", func(t *testing.T) {
+		cfg := newMockConfig()
+		cfg.Set("JOB_QUEUES", []string{"emails", "reports"})
+		assert.Equal(t, []string{"emails", "reports"}, LoadConfig(cfg).Queues)
+	})
+
+	t.Run("JOB_QUEUES as the environment gives it", func(t *testing.T) {
+		// The real configuration splits the comma-separated value.
+		cfg := goeconfig.NewModule().Provide()
+		cfg.Set("JOB_QUEUES", "emails, reports,,maintenance ")
+		assert.Equal(t, []string{"emails", "reports", "maintenance"}, LoadConfig(cfg).Queues)
+	})
+
+	t.Run("WithQueues wins over JOB_QUEUES", func(t *testing.T) {
+		cfg := newMockConfig()
+		cfg.Set("JOB_QUEUES", []string{"from-env"})
+
+		resolved, _, errs := resolveConfig(cfg, []Option{WithQueues("emails", "reports")})
+		require.Empty(t, errs)
+		assert.Equal(t, []string{"emails", "reports"}, resolved.Queues)
+	})
+
+	t.Run("WithQueues keeps its own copy", func(t *testing.T) {
+		names := []string{"emails", "reports"}
+		resolved, _, errs := resolveConfig(newMockConfig(), []Option{WithQueues(names...)})
+		require.Empty(t, errs)
+
+		names[0] = "changed-afterwards"
+		assert.Equal(t, []string{"emails", "reports"}, resolved.Queues)
+	})
 }
 
 func TestOptions_RedisHostsOverridesEnvURL(t *testing.T) {
