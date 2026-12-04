@@ -2,11 +2,21 @@ package job
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"runtime/debug"
 	"time"
 
+	"github.com/redis/go-redis/v9"
 	"go.oease.dev/goe/v2/contract"
+)
+
+// How long a worker waits before it tries to take a job again after the
+// attempt failed: the pause doubles from the initial value with every further
+// failure, up to the maximum, and starts over once an attempt succeeds.
+const (
+	popRetryInitialDelay = 500 * time.Millisecond
+	popRetryMaxDelay     = 15 * time.Second
 )
 
 // worker processes jobs from a specific queue
@@ -15,14 +25,23 @@ type worker struct {
 	queue   string
 	id      int
 	running bool
+
+	// popFailures counts the attempts to take a job that have failed in a
+	// row. Only the worker's own goroutine touches it.
+	popFailures int
+	// popRetryInitial and popRetryMax bound the pause after a failed attempt.
+	popRetryInitial time.Duration
+	popRetryMax     time.Duration
 }
 
 // newWorker creates a new worker
 func newWorker(manager *Manager, queue string, id int) *worker {
 	return &worker{
-		manager: manager,
-		queue:   queue,
-		id:      id,
+		manager:         manager,
+		queue:           queue,
+		id:              id,
+		popRetryInitial: popRetryInitialDelay,
+		popRetryMax:     popRetryMaxDelay,
 	}
 }
 
@@ -30,6 +49,7 @@ func newWorker(manager *Manager, queue string, id int) *worker {
 func (w *worker) run(ctx context.Context) {
 	w.running = true
 	w.manager.logger.Debug("Worker started", "queue", w.queue, "worker_id", w.id)
+	defer w.popAbandoned()
 
 	for {
 		select {
@@ -41,13 +61,113 @@ func (w *worker) run(ctx context.Context) {
 			w.running = false
 			return
 		default:
-			w.processNextJob(ctx)
 		}
+
+		err := w.processNextJob(ctx)
+		if err == nil {
+			w.popSucceeded()
+			continue
+		}
+
+		// A stop closes the Redis client under workers that are still
+		// polling. That error is the shutdown, not an outage: leave it to
+		// the select above.
+		if w.stopping(ctx) {
+			continue
+		}
+
+		// Redis could not be asked for a job. Say so, and wait before the
+		// next attempt instead of spinning on a server that is not there.
+		// The wait ends at once when the worker is stopped.
+		pause := time.NewTimer(w.popFailed(err))
+		select {
+		case <-w.manager.stopCh:
+		case <-ctx.Done():
+		case <-pause.C:
+		}
+		pause.Stop()
 	}
 }
 
-// processNextJob attempts to process the next job from the queue
-func (w *worker) processNextJob(ctx context.Context) {
+// stopping reports whether the worker has been told to stop.
+func (w *worker) stopping(ctx context.Context) bool {
+	select {
+	case <-w.manager.stopCh:
+		return true
+	case <-ctx.Done():
+		return true
+	default:
+		return false
+	}
+}
+
+// isPopFailure reports whether err, returned by the blocking pop, means that
+// Redis could not be asked. redis.Nil does not: it is the ordinary answer
+// when the queue stayed empty for the poll interval.
+func isPopFailure(err error) bool {
+	return err != nil && !errors.Is(err, redis.Nil)
+}
+
+// popFailed records a failed attempt to take a job and returns how long to
+// wait before the next one.
+//
+// An outage hits every worker of the process at once and can last a long
+// time, so it is logged on the change of state and not per attempt: one
+// error when the first worker starts failing, one line when the last is back.
+func (w *worker) popFailed(err error) time.Duration {
+	w.popFailures++
+
+	// The pause doubles with every failure in a row. The loop stops at the
+	// cap, so the duration cannot overflow however long the outage lasts.
+	delay := w.popRetryInitial
+	for i := 1; i < w.popFailures && delay < w.popRetryMax; i++ {
+		delay *= 2
+	}
+	delay = min(delay, w.popRetryMax)
+
+	if w.popFailures == 1 && w.manager.popFailing.Add(1) == 1 {
+		w.manager.logger.Error("Job workers cannot take jobs from Redis; retrying with backoff",
+			"queue", w.queue,
+			"worker_id", w.id,
+			"error", err,
+			"retry_in", delay,
+			"max_retry_in", w.popRetryMax,
+		)
+	}
+
+	return delay
+}
+
+// popSucceeded records that Redis answered the attempt to take a job, with a
+// job or with an empty queue.
+func (w *worker) popSucceeded() {
+	if w.popFailures == 0 {
+		return
+	}
+	w.popFailures = 0
+
+	if w.manager.popFailing.Add(-1) == 0 {
+		w.manager.logger.Info("Job workers can take jobs from Redis again",
+			"queue", w.queue,
+			"worker_id", w.id,
+		)
+	}
+}
+
+// popAbandoned is popSucceeded for a worker that stops while it is failing:
+// it no longer counts towards the outage, and no recovery is claimed.
+func (w *worker) popAbandoned() {
+	if w.popFailures == 0 {
+		return
+	}
+	w.popFailures = 0
+	w.manager.popFailing.Add(-1)
+}
+
+// processNextJob attempts to process the next job from the queue. It returns
+// an error only when Redis could not be asked for one; an empty queue and
+// everything that happens to a job once it has been taken are not errors here.
+func (w *worker) processNextJob(ctx context.Context) error {
 	// Use BRPOPLPUSH for atomic dequeue
 	queueKey := w.manager.queueKey(w.queue)
 	processingKey := w.manager.processingKey(w.queue)
@@ -55,8 +175,11 @@ func (w *worker) processNextJob(ctx context.Context) {
 	// Block with timeout waiting for a job
 	result, err := w.manager.redis.BRPopLPush(ctx, queueKey, processingKey, w.manager.config.PollInterval).Result()
 	if err != nil {
-		// Timeout or error - just continue
-		return
+		if isPopFailure(err) {
+			return err
+		}
+		// The queue stayed empty for the poll interval.
+		return nil
 	}
 
 	jobID := result
@@ -67,7 +190,7 @@ func (w *worker) processNextJob(ctx context.Context) {
 		w.manager.logger.Error("Failed to get job", "job_id", jobID, "error", err)
 		// Remove from processing queue
 		w.manager.redis.LRem(ctx, processingKey, 0, jobID)
-		return
+		return nil
 	}
 
 	// A cancelled job is not run. Its id can still arrive here: Cancel only
@@ -76,7 +199,7 @@ func (w *worker) processNextJob(ctx context.Context) {
 	if job.status == contract.JobStatusCancelled {
 		w.manager.logger.Debug("Skipping cancelled job", "job_id", jobID, "name", job.name)
 		w.manager.redis.LRem(ctx, processingKey, 0, jobID)
-		return
+		return nil
 	}
 
 	// Process the job
@@ -84,6 +207,7 @@ func (w *worker) processNextJob(ctx context.Context) {
 
 	// Remove from processing queue
 	w.manager.redis.LRem(ctx, processingKey, 0, jobID)
+	return nil
 }
 
 // processJob executes a single job

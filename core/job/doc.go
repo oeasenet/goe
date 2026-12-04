@@ -230,6 +230,15 @@
 // failure. During a rolling deploy a later attempt may reach a replica that
 // has the handler; a job nobody handles ends in the dead letter queue.
 //
+// # Redis outages
+//
+// A worker that cannot ask Redis for a job — the server is down, the
+// connection pool is exhausted — waits before it tries again: 500ms after the
+// first failure, doubling up to 15 seconds, and back to normal polling as
+// soon as an attempt succeeds. The process logs one error when its workers
+// start failing and one line when all of them are back, not one per attempt.
+// Workers resume on their own; no restart is needed.
+//
 // # Statistics and Monitoring
 //
 // Get job system statistics:

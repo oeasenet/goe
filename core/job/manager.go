@@ -118,6 +118,12 @@ type Manager struct {
 	activeJobs  atomic.Int64
 	totalQueues []string
 
+	// popFailing is the number of workers whose last attempt to take a job
+	// from Redis failed. An outage is logged when it leaves zero and the
+	// recovery when it returns there, so one outage is one pair of lines
+	// however many workers it hits.
+	popFailing atomic.Int64
+
 	// Statistics
 	stats *managerStats
 }
