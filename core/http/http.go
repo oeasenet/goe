@@ -38,9 +38,9 @@ type kernel struct {
 	host      string
 	port      int
 
-	// optErrs holds failures from Option application. They are reported by
-	// ValidateConfig so that startup aborts; the kernel itself was built from
-	// the environment-only configuration and is never served.
+	// optErrs holds failures from Option application. Module.OnStart and
+	// ValidateConfig report them so that startup aborts; the kernel itself was
+	// built from the environment-only configuration and is never served.
 	optErrs []error
 
 	// conns tracks open connections for the end of a drain.
@@ -71,7 +71,7 @@ func New(config contract.Config, logger contract.Logger, opts ...Option) contrac
 
 	// Layer 3 onwards: options, cross-field validation, materialisation and
 	// the raw escape hatches. Any option error discards every option and
-	// leaves the environment-only configuration in place; ValidateConfig then
+	// leaves the environment-only configuration in place; Module.OnStart then
 	// aborts startup before the server can serve a request.
 	resolved, optErrs := resolve(klog, base, opts)
 
@@ -389,6 +389,15 @@ func (m *Module) Name() string {
 // prefork children only get ListenerAddrFunc. Whichever arrives first wins.
 func (m *Module) OnStart(ctx context.Context) error {
 	k := m.kernel.(*kernel)
+
+	// Built-in modules are not registered with the startup validator, so a
+	// failed Option aborts startup here, as it does in the log module. The
+	// kernel was built from the environment-only configuration, which would
+	// otherwise be served in place of everything the code asked for.
+	if len(k.optErrs) > 0 {
+		return fmt.Errorf("http: %w", errors.Join(k.optErrs...))
+	}
+
 	addr := k.addr()
 
 	ready := make(chan struct{})

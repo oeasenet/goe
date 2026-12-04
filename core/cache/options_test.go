@@ -329,3 +329,18 @@ func TestValidateConfig_RemovedMultiStoreKeysRejected(t *testing.T) {
 		assert.Contains(t, err.Error(), "per-store driver keys were removed")
 	})
 }
+
+// Built-in modules are not registered with the startup validator, so OnStart
+// is where a failed Option has to stop the application.
+func TestOptions_ErrorAbortsStart(t *testing.T) {
+	m := NewModule(newMapConfig(), &nopLogger{},
+		WithTTL(30*time.Minute),
+		WithRedisPort(-1),
+	)
+
+	err := m.OnStart(context.Background())
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "cache option 2")
+
+	require.NoError(t, NewModule(newMapConfig(), &nopLogger{}, WithTTL(time.Minute)).OnStart(context.Background()))
+}

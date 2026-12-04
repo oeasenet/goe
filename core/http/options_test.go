@@ -714,3 +714,27 @@ func generateSelfSignedCert(t *testing.T) (certPath, keyPath string, pool *x509.
 
 	return certPath, keyPath, pool
 }
+
+// Built-in modules are not registered with the startup validator, so OnStart
+// is where a failed Option has to stop the server: the kernel was built from
+// the environment-only configuration and must never serve.
+func TestOptions_ErrorAbortsStart(t *testing.T) {
+	k, _ := newTestKernel(t, nil,
+		WithHost("127.0.0.1"),
+		WithPort(0),
+		WithDisableStartupMessage(true),
+		WithBodyLimit(0),
+	)
+
+	module := &Module{kernel: k}
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+
+	err := module.OnStart(ctx)
+	if err == nil {
+		_ = module.OnStop(context.Background())
+	}
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "WithBodyLimit")
+	assert.Nil(t, module.served, "the server must not have been started")
+}

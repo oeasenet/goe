@@ -25,9 +25,9 @@ type Module struct {
 	// code-configured values behave exactly like environment variables.
 	config contract.Config
 
-	// optErrs holds failures from Option application. They are reported by
-	// ValidateConfig so that startup aborts; the module fell back to the
-	// environment-only configuration, which is never actually served.
+	// optErrs holds failures from Option application. OnStart and
+	// ValidateConfig report them so that startup aborts; the module fell back
+	// to the environment-only configuration, which is never actually served.
 	optErrs []error
 
 	// drivers maps driver names to factories: the builtins plus anything
@@ -45,7 +45,7 @@ type Module struct {
 // Configuration resolves in layers: CACHE_* environment variables, then opts.
 // Anything set through an Option wins over the environment. If any option
 // fails, every option is discarded, the environment-only configuration stays
-// in effect, and ValidateConfig aborts startup with all collected errors.
+// in effect, and OnStart aborts startup with all collected errors.
 func NewModule(config contract.Config, logger contract.Logger, opts ...Option) *Module {
 	overrides, customDrivers, optErrs := resolveOverrides(opts)
 	if len(optErrs) == 0 && len(overrides) > 0 {
@@ -115,6 +115,14 @@ func (m *Module) Provide() contract.Cache {
 
 // OnStart is called when the module starts
 func (m *Module) OnStart(ctx context.Context) error {
+	// Built-in modules are not registered with the startup validator, so a
+	// failed Option aborts startup here, as it does in the log module. The
+	// cache was built from the environment-only configuration, which would
+	// otherwise be used in place of everything the code asked for.
+	if len(m.optErrs) > 0 {
+		return fmt.Errorf("cache: %w", errors.Join(m.optErrs...))
+	}
+
 	m.logger.Info("Cache module started", "driver", m.driverName())
 	return nil
 }

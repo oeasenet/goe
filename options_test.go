@@ -1,9 +1,13 @@
 package goe
 
 import (
+	"context"
 	"os"
+	"strings"
 	"testing"
+	"time"
 
+	goecache "go.oease.dev/goe/v2/core/cache"
 	goehttp "go.oease.dev/goe/v2/core/http"
 )
 
@@ -108,6 +112,53 @@ func TestOptions_HTTPCodeFirstConfig(t *testing.T) {
 		}
 		if got := HTTP().App().Config().ServerHeader; got != "Goe" {
 			t.Errorf("expected the GOE default ServerHeader, got %q", got)
+		}
+	})
+}
+
+// An Option that fails discards every option of its module, so the app must
+// not start on what is left: the environment-only configuration.
+func TestOptions_InvalidOptionAbortsStart(t *testing.T) {
+	t.Run("http", func(t *testing.T) {
+		defer resetInstance()
+
+		app := New(Options{
+			HTTP: []goehttp.Option{
+				goehttp.WithHost("127.0.0.1"),
+				goehttp.WithPort(0),
+				goehttp.WithDisableStartupMessage(true),
+				goehttp.WithBodyLimit(0),
+			},
+		})
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+
+		err := app.Start(ctx)
+		if err == nil {
+			_ = app.Stop(ctx)
+			t.Fatal("expected Start to fail on the invalid HTTP option")
+		}
+		if !strings.Contains(err.Error(), "WithBodyLimit") {
+			t.Errorf("expected the error to name the option, got: %v", err)
+		}
+	})
+
+	t.Run("cache", func(t *testing.T) {
+		defer resetInstance()
+
+		app := New(Options{
+			Cache: []goecache.Option{goecache.WithRedisPort(-1)},
+		})
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+
+		err := app.Start(ctx)
+		if err == nil {
+			_ = app.Stop(ctx)
+			t.Fatal("expected Start to fail on the invalid cache option")
+		}
+		if !strings.Contains(err.Error(), "WithRedisPort") {
+			t.Errorf("expected the error to name the option, got: %v", err)
 		}
 	})
 }
