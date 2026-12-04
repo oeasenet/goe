@@ -259,6 +259,39 @@ func TestMiddleware_CallerFormatterKeepsItsName(t *testing.T) {
 	}
 }
 
+// The attribute names are what dashboards and queries are written against;
+// they must not move with the semconv package the code imports.
+func TestMiddleware_AttributeNames(t *testing.T) {
+	app, recorder := newTracedApp(t)
+	app.Get("/users/:id", func(c fiber.Ctx) error { return errors.New("boom") })
+
+	req := httptest.NewRequest(http.MethodGet, "/users/42", nil)
+	req.Header.Set("User-Agent", "probe/1.0")
+	resp, err := app.Test(req)
+	require.NoError(t, err)
+	require.NoError(t, resp.Body.Close())
+
+	attrs := attributes(onlySpan(t, recorder))
+	names := make([]string, 0, len(attrs))
+	for name := range attrs {
+		names = append(names, name)
+	}
+	assert.ElementsMatch(t, []string{
+		"http.request.method",
+		"url.path",
+		"url.scheme",
+		"server.address",
+		"user_agent.original",
+		"client.address",
+		"http.route",
+		"http.response.status_code",
+		"error.type",
+		"error",
+	}, names)
+	assert.Equal(t, "GET", attrs["http.request.method"].AsString())
+	assert.Equal(t, "probe/1.0", attrs["user_agent.original"].AsString())
+}
+
 // c.Protocol() is the HTTP version ("HTTP/1.1"); the scheme is c.Scheme().
 func TestMiddleware_URLSchemeIsTheScheme(t *testing.T) {
 	app, recorder := newTracedApp(t)
