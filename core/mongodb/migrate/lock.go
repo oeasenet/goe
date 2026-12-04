@@ -15,6 +15,13 @@ import (
 const (
 	// lockID is the fixed document ID for the migration lock
 	lockID = "_lock"
+
+	// refreshTimeout bounds one heartbeat refresh.
+	refreshTimeout = 5 * time.Second
+
+	// refreshRetryInterval is the longest wait before a failed refresh is
+	// tried again.
+	refreshRetryInterval = 5 * time.Second
 )
 
 // MigrationLock represents the lock document in MongoDB
@@ -50,11 +57,27 @@ type MongoLock struct {
 	timeout    time.Duration
 	heartbeat  time.Duration
 
-	mu       sync.Mutex
-	held     bool
-	stopChan chan struct{}
-	stopOnce sync.Once
-	wg       sync.WaitGroup // Track heartbeat goroutine
+	mu   sync.Mutex
+	held bool           // acquired and not known to be lost
+	cur  *tenure        // set by a successful Acquire until Release deleted the document
+	wg   sync.WaitGroup // Track heartbeat goroutine
+}
+
+// tenure is one acquisition of the lock by this instance. MongoLock.mu guards
+// its fields; the channels are only ever closed under it.
+type tenure struct {
+	// lockedAt is the locked_at value of the document this instance inserted.
+	// The hostname alone does not identify a holder: together they tell this
+	// tenure's document from the one a later holder on the same host inserted.
+	lockedAt time.Time
+
+	// expiresAt is the expiry written by the last successful acquire or refresh.
+	expiresAt time.Time
+
+	stop    chan struct{} // closed by Release: the heartbeat stops
+	stopped bool
+	lost    chan struct{} // closed when the lock is found to be lost
+	isLost  bool
 }
 
 // NewMongoLock creates a new MongoDB-backed distributed lock
@@ -79,6 +102,15 @@ func (l *MongoLock) coll() *mongo.Collection {
 	return l.db.Collection(l.collection)
 }
 
+// ownerFilter matches the lock document of the given tenure and no other.
+func (l *MongoLock) ownerFilter(t *tenure) bson.M {
+	return bson.M{
+		"_id":       l.lockID,
+		"locked_by": l.hostname,
+		"locked_at": t.lockedAt,
+	}
+}
+
 // Acquire attempts to acquire the migration lock
 func (l *MongoLock) Acquire(ctx context.Context) error {
 	l.mu.Lock()
@@ -88,7 +120,9 @@ func (l *MongoLock) Acquire(ctx context.Context) error {
 		return nil // Already held
 	}
 
-	now := time.Now()
+	// MongoDB stores dates in milliseconds, and locked_at is matched exactly
+	// when the document is refreshed and deleted.
+	now := time.Now().UTC().Truncate(time.Millisecond)
 	expiresAt := now.Add(l.timeout)
 
 	// First, try to clean up any expired locks
@@ -121,31 +155,42 @@ func (l *MongoLock) Acquire(ctx context.Context) error {
 		return NewLockError("acquire", "", err)
 	}
 
+	t := &tenure{
+		lockedAt:  now,
+		expiresAt: expiresAt,
+		stop:      make(chan struct{}),
+		lost:      make(chan struct{}),
+	}
 	l.held = true
-	l.stopChan = make(chan struct{})
-	l.stopOnce = sync.Once{} // Reset for new acquisition
+	l.cur = t
 
 	// Start heartbeat goroutine with WaitGroup tracking
-	l.wg.Go(l.runHeartbeat) //nolint:contextcheck // heartbeat uses stopChan for cancellation, independent of caller context
+	l.wg.Go(func() { l.runHeartbeat(t) }) //nolint:contextcheck // the heartbeat is stopped through the tenure, independent of caller context
 
 	return nil
 }
 
-// Release releases the migration lock
+// Release releases the migration lock.
+//
+// It deletes this holder's lock document whenever the lock was acquired and
+// not released yet, also when the lock has been marked lost in the meantime:
+// a document left behind blocks every instance until it expires. A document
+// that belongs to another holder by now is left alone and ErrLockLost is
+// returned. After a delete that failed, Release can be called again.
 func (l *MongoLock) Release(ctx context.Context) error {
 	l.mu.Lock()
 
-	if !l.held {
+	t := l.cur
+	if t == nil {
 		l.mu.Unlock()
 		return nil
 	}
 
-	// Stop heartbeat - use sync.Once to ensure we only close once
-	l.stopOnce.Do(func() {
-		if l.stopChan != nil {
-			close(l.stopChan)
-		}
-	})
+	// Stop heartbeat
+	if !t.stopped {
+		t.stopped = true
+		close(t.stop)
+	}
 
 	// Mark as not held before unlocking
 	l.held = false
@@ -166,13 +211,16 @@ func (l *MongoLock) Release(ctx context.Context) error {
 	}
 
 	// Only delete if we own the lock
-	result, err := l.coll().DeleteOne(ctx, bson.M{
-		"_id":       l.lockID,
-		"locked_by": l.hostname,
-	})
+	result, err := l.coll().DeleteOne(ctx, l.ownerFilter(t))
 	if err != nil {
 		return NewLockError("release", "", err)
 	}
+
+	l.mu.Lock()
+	if l.cur == t {
+		l.cur = nil
+	}
+	l.mu.Unlock()
 
 	if result.DeletedCount == 0 {
 		// Lock was stolen or already released
@@ -186,20 +234,36 @@ func (l *MongoLock) Release(ctx context.Context) error {
 func (l *MongoLock) Refresh(ctx context.Context) error {
 	l.mu.Lock()
 	held := l.held
+	t := l.cur
 	l.mu.Unlock()
 
-	if !held {
+	if !held || t == nil {
 		return ErrLockLost
 	}
 
+	matched, err := l.refresh(ctx, t)
+	if err != nil {
+		return NewLockError("refresh", "", err)
+	}
+
+	if !matched {
+		l.markLost(t)
+		return NewLockError("refresh", "", ErrLockLost)
+	}
+
+	return nil
+}
+
+// refresh extends the expiry of the tenure's lock document. matched is false
+// when the document is gone or belongs to another holder, which means the lock
+// is lost. An error says nothing about the lock, only that this refresh did
+// not happen.
+func (l *MongoLock) refresh(ctx context.Context, t *tenure) (matched bool, err error) {
 	now := time.Now()
 	expiresAt := now.Add(l.timeout)
 
 	result, err := l.coll().UpdateOne(ctx,
-		bson.M{
-			"_id":       l.lockID,
-			"locked_by": l.hostname,
-		},
+		l.ownerFilter(t),
 		bson.M{
 			"$set": bson.M{
 				"heartbeat":  now,
@@ -208,17 +272,46 @@ func (l *MongoLock) Refresh(ctx context.Context) error {
 		},
 	)
 	if err != nil {
-		return NewLockError("refresh", "", err)
+		return false, err
 	}
 
 	if result.MatchedCount == 0 {
-		l.mu.Lock()
-		l.held = false
-		l.mu.Unlock()
-		return NewLockError("refresh", "", ErrLockLost)
+		return false, nil
 	}
 
-	return nil
+	l.mu.Lock()
+	t.expiresAt = expiresAt
+	l.mu.Unlock()
+
+	return true, nil
+}
+
+// markLost records that the tenure's lock is lost and signals it.
+func (l *MongoLock) markLost(t *tenure) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+
+	if l.cur == t {
+		l.held = false
+	}
+	if !t.isLost {
+		t.isLost = true
+		close(t.lost)
+	}
+}
+
+// lostSignal returns a channel that is closed when the lock acquired last is
+// found to be lost: its document is gone or another holder's, or it could not
+// be refreshed before it expired. Without an acquired lock it returns nil,
+// which never signals.
+func (l *MongoLock) lostSignal() <-chan struct{} {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+
+	if l.cur == nil {
+		return nil
+	}
+	return l.cur.lost
 }
 
 // IsHeld returns true if the lock is currently held by this instance
@@ -228,31 +321,58 @@ func (l *MongoLock) IsHeld() bool {
 	return l.held
 }
 
-// runHeartbeat runs the heartbeat goroutine
-// This does NOT take a context - it uses stopChan for cancellation
-func (l *MongoLock) runHeartbeat() {
-	ticker := time.NewTicker(l.heartbeat)
-	defer ticker.Stop()
+// runHeartbeat refreshes the tenure's lock document until Release stops it or
+// the lock is lost.
+//
+// Only a refresh that matched no document means the lock is lost. A refresh
+// that failed (a timeout, a network error, an election) is tried again, no
+// later than the next regular beat, for as long as the document has not
+// expired. Once the expiry has passed without a successful refresh another
+// instance may hold the lock, and it counts as lost.
+//
+// This does NOT take a context - the tenure's stop channel ends it.
+func (l *MongoLock) runHeartbeat(t *tenure) {
+	timer := time.NewTimer(l.heartbeat)
+	defer timer.Stop()
 
 	for {
 		select {
-		case <-l.stopChan:
+		case <-t.stop:
 			return
-		case <-ticker.C:
-			// Use a background context with timeout for heartbeat
-			// This ensures heartbeat doesn't depend on caller's context
-			refreshCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-			err := l.Refresh(refreshCtx)
-			cancel()
+		case <-timer.C:
+		}
 
-			if err != nil {
-				// Lock lost, mark as not held and exit
-				l.mu.Lock()
-				l.held = false
-				l.mu.Unlock()
+		// Use a background context with timeout for heartbeat
+		// This ensures heartbeat doesn't depend on caller's context
+		refreshCtx, cancel := context.WithTimeout(context.Background(), refreshTimeout)
+		matched, err := l.refresh(refreshCtx, t)
+		cancel()
+
+		select {
+		case <-t.stop:
+			// Released meanwhile: a refresh that found nothing is no loss.
+			return
+		default:
+		}
+
+		next := l.heartbeat
+		switch {
+		case err != nil:
+			l.mu.Lock()
+			remaining := time.Until(t.expiresAt)
+			l.mu.Unlock()
+
+			if remaining <= 0 {
+				l.markLost(t)
 				return
 			}
+			next = min(l.heartbeat, refreshRetryInterval, remaining)
+		case !matched:
+			l.markLost(t)
+			return
 		}
+
+		timer.Reset(next)
 	}
 }
 
@@ -273,8 +393,13 @@ func (l *MongoLock) GetLockInfo(ctx context.Context) (*MigrationLock, error) {
 // This should only be used for manual intervention
 func (l *MongoLock) ForceClear(ctx context.Context) error {
 	l.mu.Lock()
+	t := l.cur
 	l.held = false
 	l.mu.Unlock()
+
+	if t != nil {
+		l.markLost(t)
+	}
 
 	_, err := l.coll().DeleteOne(ctx, bson.M{"_id": l.lockID})
 	return err

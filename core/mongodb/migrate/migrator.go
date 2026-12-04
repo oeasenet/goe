@@ -3,6 +3,7 @@ package migrate
 import (
 	"cmp"
 	"context"
+	"errors"
 	"fmt"
 	"slices"
 	"time"
@@ -125,12 +126,11 @@ func (m *Migrator) upTo(ctx context.Context, targetVersion int64) (*MigrationRes
 	result := &MigrationResult{DryRun: m.dryRun}
 
 	// Acquire lock
-	if !m.dryRun {
-		if err := m.lock.Acquire(ctx); err != nil {
-			return nil, err
-		}
-		defer func() { _ = m.lock.Release(ctx) }()
+	runCtx, release, err := m.acquireLock(ctx)
+	if err != nil {
+		return nil, err
 	}
+	defer release()
 
 	// Check for dirty state
 	dirty, err := m.state.GetDirty(ctx)
@@ -179,6 +179,10 @@ func (m *Migrator) upTo(ctx context.Context, targetVersion int64) (*MigrationRes
 
 	// Run migrations
 	for _, mig := range toRun {
+		if err := m.lockLostBefore(mig.Version, mig.Name); err != nil {
+			return result, err
+		}
+
 		m.log("Running migration", "version", mig.Version, "name", mig.Name, "direction", "up")
 
 		if m.dryRun {
@@ -190,7 +194,8 @@ func (m *Migrator) upTo(ctx context.Context, targetVersion int64) (*MigrationRes
 		migStart := time.Now()
 
 		// Run the migration
-		if err := m.runMigration(ctx, mig, DirectionUp, batch); err != nil {
+		if err := m.runMigration(runCtx, mig, DirectionUp, batch); err != nil {
+			err = lockLostCause(runCtx, err)
 			// Mark as failed
 			_ = m.state.MarkFailed(ctx, mig.Version, mig.Name, err, time.Since(migStart).Milliseconds())
 			return result, NewMigrationError(mig.Version, mig.Name, DirectionUp, err)
@@ -213,12 +218,11 @@ func (m *Migrator) Down(ctx context.Context, steps int) (*MigrationResult, error
 	result := &MigrationResult{DryRun: m.dryRun}
 
 	// Acquire lock
-	if !m.dryRun {
-		if err := m.lock.Acquire(ctx); err != nil {
-			return nil, err
-		}
-		defer func() { _ = m.lock.Release(ctx) }()
+	runCtx, release, err := m.acquireLock(ctx)
+	if err != nil {
+		return nil, err
 	}
+	defer release()
 
 	// Get applied migrations in reverse order
 	applied, err := m.state.GetApplied(ctx)
@@ -258,6 +262,10 @@ func (m *Migrator) Down(ctx context.Context, steps int) (*MigrationResult, error
 			continue
 		}
 
+		if err := m.lockLostBefore(mig.Version, mig.Name); err != nil {
+			return result, err
+		}
+
 		m.log("Rolling back migration", "version", mig.Version, "name", mig.Name, "direction", "down")
 
 		if m.dryRun {
@@ -266,8 +274,8 @@ func (m *Migrator) Down(ctx context.Context, steps int) (*MigrationResult, error
 			continue
 		}
 
-		if err := m.runMigration(ctx, mig, DirectionDown, 0); err != nil {
-			return result, NewMigrationError(mig.Version, mig.Name, DirectionDown, err)
+		if err := m.runMigration(runCtx, mig, DirectionDown, 0); err != nil {
+			return result, NewMigrationError(mig.Version, mig.Name, DirectionDown, lockLostCause(runCtx, err))
 		}
 
 		result.RolledBack = append(result.RolledBack, mig.Version)
@@ -283,12 +291,11 @@ func (m *Migrator) DownTo(ctx context.Context, version int64) (*MigrationResult,
 	result := &MigrationResult{DryRun: m.dryRun}
 
 	// Acquire lock
-	if !m.dryRun {
-		if err := m.lock.Acquire(ctx); err != nil {
-			return nil, err
-		}
-		defer func() { _ = m.lock.Release(ctx) }()
+	runCtx, release, err := m.acquireLock(ctx)
+	if err != nil {
+		return nil, err
 	}
+	defer release()
 
 	// Get applied migrations in reverse order
 	applied, err := m.state.GetApplied(ctx)
@@ -318,6 +325,10 @@ func (m *Migrator) DownTo(ctx context.Context, version int64) (*MigrationResult,
 			continue
 		}
 
+		if err := m.lockLostBefore(mig.Version, mig.Name); err != nil {
+			return result, err
+		}
+
 		m.log("Rolling back migration", "version", mig.Version, "name", mig.Name, "direction", "down")
 
 		if m.dryRun {
@@ -325,8 +336,8 @@ func (m *Migrator) DownTo(ctx context.Context, version int64) (*MigrationResult,
 			continue
 		}
 
-		if err := m.runMigration(ctx, mig, DirectionDown, 0); err != nil {
-			return result, NewMigrationError(mig.Version, mig.Name, DirectionDown, err)
+		if err := m.runMigration(runCtx, mig, DirectionDown, 0); err != nil {
+			return result, NewMigrationError(mig.Version, mig.Name, DirectionDown, lockLostCause(runCtx, err))
 		}
 
 		result.RolledBack = append(result.RolledBack, mig.Version)
@@ -482,6 +493,58 @@ func (m *Migrator) VerifyChecksums(ctx context.Context) error {
 // ClearDirty clears the dirty state for manual intervention
 func (m *Migrator) ClearDirty(ctx context.Context, version int64) error {
 	return m.state.ClearDirty(ctx, version)
+}
+
+// acquireLock acquires the migration lock and returns the context migrations
+// run under and the function that gives the lock back. The context is
+// cancelled, with ErrLockLost as its cause, as soon as the lock is found lost,
+// so a running migration that honours its context stops working on a database
+// another instance may be migrating by then. A dry run takes no lock.
+func (m *Migrator) acquireLock(ctx context.Context) (context.Context, func(), error) {
+	if m.dryRun {
+		return ctx, func() {}, nil
+	}
+
+	if err := m.lock.Acquire(ctx); err != nil {
+		return nil, nil, err
+	}
+
+	runCtx, cancel := context.WithCancelCause(ctx)
+	lost := m.lock.lostSignal()
+	done := make(chan struct{})
+	go func() {
+		select {
+		case <-lost:
+			cancel(ErrLockLost)
+		case <-done:
+		}
+	}()
+
+	release := func() {
+		close(done)
+		cancel(nil)
+		_ = m.lock.Release(ctx)
+	}
+	return runCtx, release, nil
+}
+
+// lockLostBefore returns an error when the lock is no longer held and the
+// given migration must therefore not be started.
+func (m *Migrator) lockLostBefore(version int64, name string) error {
+	if m.dryRun || m.lock.IsHeld() {
+		return nil
+	}
+	return fmt.Errorf("stopped before migration %d (%s): %w", version, name, ErrLockLost)
+}
+
+// lockLostCause adds ErrLockLost to the error of a migration whose context
+// was cancelled because the lock was lost; otherwise the caller would only see
+// "context canceled".
+func lockLostCause(runCtx context.Context, err error) error {
+	if errors.Is(context.Cause(runCtx), ErrLockLost) && !errors.Is(err, ErrLockLost) {
+		return fmt.Errorf("%w: %w", ErrLockLost, err)
+	}
+	return err
 }
 
 // runMigration runs a single migration with timeout and state tracking

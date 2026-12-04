@@ -1,6 +1,7 @@
 package migrate
 
 import (
+	"fmt"
 	"time"
 
 	"go.oease.dev/goe/v2/contract"
@@ -17,13 +18,17 @@ type Config struct {
 	// Env: MONGODB_MIGRATE_TIMEOUT (default: 5m)
 	Timeout time.Duration
 
-	// LockTimeout is the maximum duration to hold the distributed migration lock.
-	// If a migration exceeds this duration, the lock may be stolen by another instance.
+	// LockTimeout is how long the distributed migration lock stays valid without
+	// a heartbeat. The heartbeat keeps extending it while migrations run, so it
+	// does not limit how long they may take; an instance that stops refreshing
+	// (it crashed, or cannot reach MongoDB) loses the lock after this duration
+	// and another instance may take it.
 	// Env: MONGODB_MIGRATE_LOCK_TIMEOUT (default: 30m)
 	LockTimeout time.Duration
 
 	// LockHeartbeat is the interval for lock heartbeat updates.
 	// The heartbeat extends the lock expiration to prevent premature release.
+	// It must be shorter than LockTimeout; Validate rejects anything else.
 	// Env: MONGODB_MIGRATE_LOCK_HEARTBEAT (default: 30s)
 	LockHeartbeat time.Duration
 
@@ -144,7 +149,10 @@ func LoadConfig(config contract.Config) *Config {
 	return cfg
 }
 
-// Validate validates the configuration and fills in defaults for missing values
+// Validate fills in defaults for missing values and then validates the
+// configuration: the lock heartbeat must be shorter than the lock timeout,
+// since otherwise the lock expires between two refreshes and another instance
+// can take it from a migration that is still running.
 func (c *Config) Validate() error {
 	// Set defaults for empty values
 	if c.Collection == "" {
@@ -164,6 +172,11 @@ func (c *Config) Validate() error {
 	}
 	if c.SchemaVersionField == "" {
 		c.SchemaVersionField = "_goe_sv"
+	}
+
+	if c.LockHeartbeat >= c.LockTimeout {
+		return fmt.Errorf("MONGODB_MIGRATE_LOCK_HEARTBEAT (%v) must be shorter than MONGODB_MIGRATE_LOCK_TIMEOUT (%v): the lock would expire between refreshes",
+			c.LockHeartbeat, c.LockTimeout)
 	}
 	return nil
 }

@@ -89,7 +89,8 @@ func WithLockTimeout(d time.Duration) Option {
 }
 
 // WithLockHeartbeat sets the interval for lock heartbeat updates. Replaces
-// MONGODB_MIGRATE_LOCK_HEARTBEAT.
+// MONGODB_MIGRATE_LOCK_HEARTBEAT. It must be shorter than the lock timeout:
+// the module is not created otherwise.
 func WithLockHeartbeat(d time.Duration) Option {
 	return func(s *settings) error {
 		if d <= 0 {

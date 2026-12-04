@@ -157,7 +157,9 @@
 //
 // # Safety Features
 //
-//   - Distributed Locking: MongoDB atomic findOneAndUpdate with heartbeat
+//   - Distributed Locking: a lock document kept alive by a heartbeat; a run
+//     that loses its lock stops before the next migration with ErrLockLost,
+//     and the context of the migration in progress is cancelled
 //   - Checksum Verification: Detect modified migration functions
 //   - Transaction Support: Wrap in transaction when replica set available
 //   - Dirty State Handling: Detect and require manual intervention for failed migrations

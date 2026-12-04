@@ -131,8 +131,11 @@ func (m *Module) OnStart(ctx context.Context) error {
 func (m *Module) OnStop(ctx context.Context) error {
 	m.logger.Info("MongoDB migration module stopping")
 
-	// Release any held locks (migrator may be nil if OnStart failed)
-	if m.migrator != nil && m.migrator.lock.IsHeld() {
+	// Release the lock if this instance still has its document (migrator may
+	// be nil if OnStart failed). Release does nothing when there is none, and
+	// it is not asked whether the lock is held: a lock that was marked lost
+	// leaves a document behind as well.
+	if m.migrator != nil {
 		if err := m.migrator.lock.Release(ctx); err != nil {
 			m.logger.Error("Failed to release migration lock", "error", err)
 		}
