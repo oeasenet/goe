@@ -609,6 +609,112 @@ func TestMutex_MultiPool(t *testing.T) {
 	require.NoError(t, err)
 }
 
+// TestMutex_TryLockSucceedsOnQuorumWithOnePoolDown guards Redlock's reason for
+// existing. The multi-pool acquire reports the last error of any single pool
+// alongside its success count. Lock only logs that error; TryLock treated it
+// as fatal, released the quorum it had just taken and returned the error, so
+// with three Redlock URLs and one Redis down TryLock failed every time.
+func TestMutex_TryLockSucceedsOnQuorumWithOnePoolDown(t *testing.T) {
+	a, b := newFakePool("a"), newFakePool("b")
+	pools := []Pool{a, b, newDownPool("c")}
+
+	mutex := NewMutex("test:lock:quorum", pools, &testLogger{},
+		contract.WithExpiry(5*time.Second),
+	)
+
+	acquired, err := mutex.TryLock(context.Background())
+	require.NoError(t, err, "two of three pools took the lock: that is the quorum")
+	require.True(t, acquired)
+	assert.Positive(t, mutex.TTL())
+
+	// The lock is really held on the two pools that answered.
+	for _, p := range []*fakePool{a, b} {
+		value, held := p.get("test:lock:quorum")
+		assert.True(t, held, "pool %s should hold the lock", p.Name())
+		assert.Equal(t, mutex.value, value)
+	}
+
+	require.NoError(t, mutex.Unlock(context.Background()))
+	for _, p := range []*fakePool{a, b} {
+		_, held := p.get("test:lock:quorum")
+		assert.False(t, held, "pool %s should have released the lock", p.Name())
+	}
+}
+
+// TestMutex_TryLockWithoutQuorum covers the calls that end without the lock.
+// A backend failure that costs the quorum is an error; a lock somebody else
+// holds is (false, nil), also when a pool that could not have changed that is
+// down. None of them may leave a partial acquisition behind.
+func TestMutex_TryLockWithoutQuorum(t *testing.T) {
+	t.Run("too many pools down is an error", func(t *testing.T) {
+		a := newFakePool("a")
+		pools := []Pool{a, newDownPool("b"), newDownPool("c")}
+		mutex := NewMutex("test:lock:noquorum", pools, &testLogger{},
+			contract.WithExpiry(5*time.Second),
+		)
+
+		acquired, err := mutex.TryLock(context.Background())
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), "connection refused")
+		assert.False(t, acquired)
+
+		_, held := a.get("test:lock:noquorum")
+		assert.False(t, held, "the one pool that answered must be released again")
+	})
+
+	t.Run("held by another with one pool down is not an error", func(t *testing.T) {
+		// The pool that is down could not have completed a quorum: two of
+		// three already answered that another holder has the lock.
+		a, b := newFakePool("a"), newFakePool("b")
+		for _, p := range []*fakePool{a, b} {
+			p.put("test:lock:taken-degraded", "somebody-else")
+		}
+		mutex := NewMutex("test:lock:taken-degraded", []Pool{a, b, newDownPool("c")}, &testLogger{},
+			contract.WithExpiry(5*time.Second),
+		)
+
+		acquired, err := mutex.TryLock(context.Background())
+		require.NoError(t, err)
+		assert.False(t, acquired)
+	})
+
+	t.Run("one pool down could have completed the quorum", func(t *testing.T) {
+		a, b := newFakePool("a"), newFakePool("b")
+		b.put("test:lock:undecided", "somebody-else")
+		mutex := NewMutex("test:lock:undecided", []Pool{a, b, newDownPool("c")}, &testLogger{},
+			contract.WithExpiry(5*time.Second),
+		)
+
+		acquired, err := mutex.TryLock(context.Background())
+		require.Error(t, err)
+		assert.False(t, acquired)
+
+		_, held := a.get("test:lock:undecided")
+		assert.False(t, held, "the one pool that answered must be released again")
+	})
+
+	t.Run("held by another is not an error", func(t *testing.T) {
+		a, b, c := newFakePool("a"), newFakePool("b"), newFakePool("c")
+		for _, p := range []*fakePool{a, b} {
+			p.put("test:lock:taken", "somebody-else")
+		}
+		mutex := NewMutex("test:lock:taken", []Pool{a, b, c}, &testLogger{},
+			contract.WithExpiry(5*time.Second),
+		)
+
+		acquired, err := mutex.TryLock(context.Background())
+		require.NoError(t, err)
+		assert.False(t, acquired)
+
+		_, held := c.get("test:lock:taken")
+		assert.False(t, held, "the minority pool must be released again")
+		for _, p := range []*fakePool{a, b} {
+			value, _ := p.get("test:lock:taken")
+			assert.Equal(t, "somebody-else", value, "the other holder's lock must be left alone")
+		}
+	})
+}
+
 // TestMutex_RetryDelay tests the exponential backoff with jitter
 func TestMutex_RetryDelay(t *testing.T) {
 	pool := getTestPool(t)

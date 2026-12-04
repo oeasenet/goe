@@ -156,7 +156,7 @@ func (m *Mutex) Lock(ctx context.Context) error {
 
 		// Try to acquire the lock using Redlock algorithm
 		start := time.Now()
-		successCount, err := m.acquireOnPools(ctx, expiry)
+		successCount, _, err := m.acquireOnPools(ctx, expiry)
 		elapsed := time.Since(start)
 
 		if err != nil {
@@ -216,6 +216,12 @@ func (m *Mutex) Lock(ctx context.Context) error {
 
 // TryLock attempts to acquire the lock without blocking.
 // Returns true if the lock was acquired, false otherwise.
+//
+// With several pools the lock is acquired as soon as a quorum of them took
+// it, exactly as in Lock: a pool that is down does not fail the call. An
+// error is returned only when no quorum was reached and the pools that failed
+// could have completed it. A lock that another holder has on enough pools to
+// rule a quorum out is (false, nil), whether or not some other pool failed.
 func (m *Mutex) TryLock(ctx context.Context) (bool, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -232,14 +238,20 @@ func (m *Mutex) TryLock(ctx context.Context) (bool, error) {
 	expiry := m.options.Expiry
 	start := time.Now()
 
-	successCount, err := m.acquireOnPools(ctx, expiry)
-	if err != nil {
-		// Release any partial acquisitions
-		m.releaseOnPools(ctx)
-		return false, err
-	}
-
+	// err is the last error of any single pool. On its own it decides
+	// nothing: with several pools the lock is held once a quorum answered,
+	// whatever the remaining pools did.
+	successCount, failedCount, err := m.acquireOnPools(ctx, expiry)
 	elapsed := time.Since(start)
+
+	if err != nil {
+		m.logger.Debug("Lock acquisition attempt failed on a pool",
+			"name", m.name,
+			"success_count", successCount,
+			"quorum", m.quorum,
+			"error", err,
+		)
+	}
 
 	// Calculate drift
 	driftFactor := m.options.DriftFactor
@@ -266,6 +278,14 @@ func (m *Mutex) TryLock(ctx context.Context) (bool, error) {
 
 	// Failed - release all locks
 	m.releaseOnPools(ctx)
+
+	// The failure of a pool is the reason the lock was not taken only when
+	// the failed pools could have completed the quorum. When enough pools
+	// answered "held by another" to rule a quorum out — or the quorum was
+	// reached too late to leave any validity — it is an ordinary (false, nil).
+	if successCount < m.quorum && successCount+failedCount >= m.quorum {
+		return false, err
+	}
 	return false, nil
 }
 
@@ -360,18 +380,20 @@ func (m *Mutex) TTL() time.Duration {
 }
 
 // acquireOnPools tries to acquire the lock on all pools in parallel.
-// Returns the number of successful acquisitions.
-func (m *Mutex) acquireOnPools(ctx context.Context, expiry time.Duration) (int, error) {
+// It returns the number of pools that took the lock, the number that failed
+// to answer, and the last error any of those returned. A pool that answered
+// "already held" counts as neither.
+func (m *Mutex) acquireOnPools(ctx context.Context, expiry time.Duration) (int, int, error) {
 	if len(m.pools) == 1 {
 		// Single pool - use simple acquisition
 		ok, err := m.pools[0].SetNX(ctx, m.name, m.value, expiry)
 		if err != nil {
-			return 0, err
+			return 0, 1, err
 		}
 		if ok {
-			return 1, nil
+			return 1, 0, nil
 		}
-		return 0, nil
+		return 0, 0, nil
 	}
 
 	// Multiple pools - acquire in parallel
@@ -400,7 +422,7 @@ func (m *Mutex) acquireOnPools(ctx context.Context, expiry time.Duration) (int, 
 	}
 
 	// Collect results
-	successCount := 0
+	successCount, failedCount := 0, 0
 	var lastErr error
 
 	for i := 0; i < len(m.pools); i++ {
@@ -409,11 +431,12 @@ func (m *Mutex) acquireOnPools(ctx context.Context, expiry time.Duration) (int, 
 			successCount++
 		}
 		if r.err != nil {
+			failedCount++
 			lastErr = r.err
 		}
 	}
 
-	return successCount, lastErr
+	return successCount, failedCount, lastErr
 }
 
 // releaseOnPools releases the lock on all pools (best effort).
