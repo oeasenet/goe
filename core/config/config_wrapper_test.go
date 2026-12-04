@@ -4,6 +4,10 @@ import (
 	"maps"
 	"testing"
 	"time"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+	"go.oease.dev/goe/v2/contract"
 )
 
 // mockConfig is a simple mock implementation of the Config interface for testing
@@ -263,4 +267,111 @@ func TestConfigWrapper_SetOverride(t *testing.T) {
 	if val := wrapper.Get("base_key"); val != "overridden_value" {
 		t.Errorf("Expected overridden_value, got %v", val)
 	}
+}
+
+// A string override reads exactly as the same text does in the environment,
+// whatever the base holds for that key.
+func TestConfigWrapper_StringOverrideParsesLikeTheEnvironment(t *testing.T) {
+	texts := map[string]any{
+		"SHUTDOWN_TIMEOUT": "10s",
+		"HTTP_PORT":        "8080",
+		"LOG_CALLER":       "true",
+		"RATIO":            "0.25",
+		"ORIGINS":          "a.example, b.example,,c.example",
+		"EMPTY":            "",
+	}
+	env := configWith(maps.Clone(texts))
+	wrapped := NewConfigWrapper(configWith(map[string]any{
+		"SHUTDOWN_TIMEOUT": "30s",
+		"HTTP_PORT":        "3000",
+		"LOG_CALLER":       "false",
+		"RATIO":            "1",
+		"ORIGINS":          "base.example",
+		"EMPTY":            "7",
+	}), maps.Clone(texts))
+
+	assert.Equal(t, 10*time.Second, wrapped.GetDuration("SHUTDOWN_TIMEOUT"))
+	assert.Equal(t, 8080, wrapped.GetInt("HTTP_PORT"))
+	assert.Equal(t, int64(8080), wrapped.GetInt64("HTTP_PORT"))
+	assert.True(t, wrapped.GetBool("LOG_CALLER"))
+	assert.Equal(t, 0.25, wrapped.GetFloat64("RATIO"))
+	assert.Equal(t, []string{"a.example", "b.example", "c.example"}, wrapped.GetStringSlice("ORIGINS"))
+
+	for key := range texts {
+		assert.Equal(t, env.GetString(key), wrapped.GetString(key), key)
+		assert.Equal(t, env.GetInt(key), wrapped.GetInt(key), key)
+		assert.Equal(t, env.GetInt64(key), wrapped.GetInt64(key), key)
+		assert.Equal(t, env.GetFloat64(key), wrapped.GetFloat64(key), key)
+		assert.Equal(t, env.GetBool(key), wrapped.GetBool(key), key)
+		assert.Equal(t, env.GetDuration(key), wrapped.GetDuration(key), key)
+		assert.Equal(t, env.GetStringSlice(key), wrapped.GetStringSlice(key), key)
+	}
+}
+
+// An override that does not parse gives the default and the same warning the
+// environment value would, not the base's value.
+func TestConfigWrapper_UnparsableStringOverrideWarnsLikeTheEnvironment(t *testing.T) {
+	texts := map[string]any{"D": "30", "I": "ten", "I64": "99999999999999999999", "F": "1,5", "B": "yes"}
+
+	read := func(cfg contract.Config) (values []any, warns []map[string]any) {
+		rec := &warnRecorder{}
+		AttachLogger(cfg, rec)
+		values = []any{
+			cfg.GetDuration("D"), cfg.GetInt("I"), cfg.GetInt64("I64"), cfg.GetFloat64("F"), cfg.GetBool("B"),
+		}
+		cfg.GetDuration("D") // warned once per key and value
+		return values, rec.warns
+	}
+
+	envValues, envWarns := read(configWith(maps.Clone(texts)))
+	require.Len(t, envWarns, 5)
+
+	values, warns := read(NewConfigWrapper(configWith(map[string]any{
+		"D": "5s", "I": "1", "I64": "2", "F": "3.5", "B": "true",
+	}), maps.Clone(texts)))
+	assert.Equal(t, envValues, values)
+	assert.Equal(t, envWarns, warns)
+}
+
+// An override of another type is converted itself; the base is not consulted.
+func TestConfigWrapper_OverrideOfAnotherTypeIsConverted(t *testing.T) {
+	base := configWith(map[string]any{
+		"TIMEOUT": "1m", "PORT": "3000", "ON": "false", "LIST": "base", "RATIO": "9",
+	})
+	rec := &warnRecorder{}
+	AttachLogger(base, rec)
+
+	wrapped := NewConfigWrapper(base, map[string]any{"TIMEOUT": 10 * time.Second})
+	assert.Equal(t, "10s", wrapped.GetString("TIMEOUT"))
+	assert.Equal(t, 10*time.Second, wrapped.GetDuration("TIMEOUT"))
+
+	wrapped = NewConfigWrapper(base, map[string]any{"PORT": int32(8080), "ON": 1, "RATIO": float32(0.5)})
+	assert.Equal(t, "8080", wrapped.GetString("PORT"))
+	assert.Equal(t, 8080, wrapped.GetInt("PORT"))
+	assert.Equal(t, int64(8080), wrapped.GetInt64("PORT"))
+	assert.Equal(t, 8080.0, wrapped.GetFloat64("PORT"))
+	assert.True(t, wrapped.GetBool("ON"))
+	assert.Equal(t, 0.5, wrapped.GetFloat64("RATIO"))
+
+	wrapped = NewConfigWrapper(base, map[string]any{"LIST": []any{"a", 2}})
+	assert.Equal(t, []string{"a", "2"}, wrapped.GetStringSlice("LIST"))
+	assert.Empty(t, rec.warns)
+
+	// A number without a unit is no duration, as in the environment.
+	wrapped = NewConfigWrapper(base, map[string]any{"TIMEOUT": 30})
+	assert.Zero(t, wrapped.GetDuration("TIMEOUT"))
+	require.Len(t, rec.warns, 1)
+	assert.Equal(t, "TIMEOUT", rec.warns[0]["key"])
+	assert.Equal(t, "30", rec.warns[0]["value"])
+	assert.Equal(t, "duration", rec.warns[0]["type"])
+}
+
+// A base that is not this package's config has nowhere to log; the override
+// still reads.
+func TestConfigWrapper_StringOverrideOnAForeignBase(t *testing.T) {
+	base := newMockConfig()
+	base.Set("PORT", 3000)
+	wrapped := NewConfigWrapper(base, map[string]any{"PORT": "8080", "BAD": "x"})
+	assert.Equal(t, 8080, wrapped.GetInt("PORT"))
+	assert.Zero(t, wrapped.GetInt("BAD"))
 }

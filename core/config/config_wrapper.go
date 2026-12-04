@@ -1,6 +1,7 @@
 package config
 
 import (
+	"fmt"
 	"maps"
 	"strconv"
 	"sync"
@@ -42,35 +43,64 @@ func (w *ConfigWrapper) Get(key string) any {
 	return w.base.Get(key)
 }
 
-// GetString retrieves a string configuration value
+// lookup returns the value for key and whether it comes from an override.
+func (w *ConfigWrapper) lookup(key string) (val any, overridden bool) {
+	w.mu.RLock()
+	defer w.mu.RUnlock()
+
+	if value, exists := w.overrides[key]; exists {
+		return value, true
+	}
+	return w.base.Get(key), false
+}
+
+// overrideText renders an override as the text the environment would hold for
+// it, which the typed getters then parse as they parse the environment.
+func overrideText(val any) string {
+	switch v := val.(type) {
+	case string:
+		return v
+	case float64:
+		return strconv.FormatFloat(v, 'f', -1, 64)
+	default:
+		return fmt.Sprintf("%v", v)
+	}
+}
+
+// parseFailed reports an override that does not parse where the base config
+// reports its own values. A base that is not this package's config has no
+// logger to report to.
+func (w *ConfigWrapper) parseFailed(key, value, kind string) {
+	switch base := w.base.(type) {
+	case *config:
+		base.parseFailed(key, value, kind)
+	case *ConfigWrapper:
+		base.parseFailed(key, value, kind)
+	}
+}
+
+// GetString retrieves a string configuration value. An override of any type
+// reads as its text.
 func (w *ConfigWrapper) GetString(key string) string {
-	val := w.Get(key)
+	val, overridden := w.lookup(key)
 	if val == nil {
 		return ""
 	}
 
-	switch v := val.(type) {
-	case string:
-		return v
-	case int:
-		return strconv.Itoa(v)
-	case int64:
-		return strconv.FormatInt(v, 10)
-	case float64:
-		return strconv.FormatFloat(v, 'f', -1, 64)
-	case bool:
-		if v {
-			return "true"
-		}
-		return "false"
-	default:
-		return w.base.GetString(key)
+	switch val.(type) {
+	case string, int, int64, float64, bool:
+		return overrideText(val)
 	}
+	if overridden {
+		return overrideText(val)
+	}
+	return w.base.GetString(key)
 }
 
-// GetInt retrieves an integer configuration value
+// GetInt retrieves an integer configuration value. An override that is not a
+// number is parsed from its text, as the environment value would be.
 func (w *ConfigWrapper) GetInt(key string) int {
-	val := w.Get(key)
+	val, overridden := w.lookup(key)
 	if val == nil {
 		return w.base.GetInt(key)
 	}
@@ -82,16 +112,17 @@ func (w *ConfigWrapper) GetInt(key string) int {
 		return int(v)
 	case float64:
 		return int(v)
-	case string:
-		return w.base.GetInt(key) // Let base handle string parsing
-	default:
-		return w.base.GetInt(key)
 	}
+	if overridden {
+		return parseInt(key, overrideText(val), w.parseFailed)
+	}
+	return w.base.GetInt(key)
 }
 
-// GetInt64 retrieves an int64 configuration value
+// GetInt64 retrieves an int64 configuration value. An override that is not a
+// number is parsed from its text, as the environment value would be.
 func (w *ConfigWrapper) GetInt64(key string) int64 {
-	val := w.Get(key)
+	val, overridden := w.lookup(key)
 	if val == nil {
 		return w.base.GetInt64(key)
 	}
@@ -103,16 +134,17 @@ func (w *ConfigWrapper) GetInt64(key string) int64 {
 		return int64(v)
 	case float64:
 		return int64(v)
-	case string:
-		return w.base.GetInt64(key) // Let base handle string parsing
-	default:
-		return w.base.GetInt64(key)
 	}
+	if overridden {
+		return parseInt64(key, overrideText(val), w.parseFailed)
+	}
+	return w.base.GetInt64(key)
 }
 
-// GetFloat64 retrieves a float64 configuration value
+// GetFloat64 retrieves a float64 configuration value. An override that is not
+// a number is parsed from its text, as the environment value would be.
 func (w *ConfigWrapper) GetFloat64(key string) float64 {
-	val := w.Get(key)
+	val, overridden := w.lookup(key)
 	if val == nil {
 		return w.base.GetFloat64(key)
 	}
@@ -124,62 +156,70 @@ func (w *ConfigWrapper) GetFloat64(key string) float64 {
 		return float64(v)
 	case int64:
 		return float64(v)
-	case string:
-		return w.base.GetFloat64(key) // Let base handle string parsing
-	default:
-		return w.base.GetFloat64(key)
 	}
+	if overridden {
+		return parseFloat64(key, overrideText(val), w.parseFailed)
+	}
+	return w.base.GetFloat64(key)
 }
 
-// GetBool retrieves a boolean configuration value
+// GetBool retrieves a boolean configuration value. An override that is not a
+// bool is parsed from its text, as the environment value would be.
 func (w *ConfigWrapper) GetBool(key string) bool {
-	val := w.Get(key)
+	val, overridden := w.lookup(key)
 	if val == nil {
 		return w.base.GetBool(key)
 	}
 
-	switch v := val.(type) {
-	case bool:
+	if v, ok := val.(bool); ok {
 		return v
-	case string:
-		return w.base.GetBool(key) // Let base handle string parsing
-	default:
-		return w.base.GetBool(key)
 	}
+	if overridden {
+		return parseBool(key, overrideText(val), w.parseFailed)
+	}
+	return w.base.GetBool(key)
 }
 
-// GetDuration retrieves a time.Duration configuration value
+// GetDuration retrieves a time.Duration configuration value. An override that
+// is not a time.Duration is parsed from its text, as the environment value
+// would be: "10s" is ten seconds, and a bare number is not a duration.
 func (w *ConfigWrapper) GetDuration(key string) time.Duration {
-	val := w.Get(key)
+	val, overridden := w.lookup(key)
 	if val == nil {
 		return w.base.GetDuration(key)
 	}
 
-	switch v := val.(type) {
-	case time.Duration:
+	if v, ok := val.(time.Duration); ok {
 		return v
-	case string:
-		return w.base.GetDuration(key) // Let base handle string parsing
-	default:
-		return w.base.GetDuration(key)
 	}
+	if overridden {
+		return parseDuration(key, overrideText(val), w.parseFailed)
+	}
+	return w.base.GetDuration(key)
 }
 
-// GetStringSlice retrieves a string slice configuration value
+// GetStringSlice retrieves a string slice configuration value. An override
+// that is not a slice is split at commas, as the environment value would be.
 func (w *ConfigWrapper) GetStringSlice(key string) []string {
-	val := w.Get(key)
+	val, overridden := w.lookup(key)
 	if val == nil {
 		return w.base.GetStringSlice(key)
 	}
 
-	switch v := val.(type) {
-	case []string:
+	if v, ok := val.([]string); ok {
 		return v
-	case string:
-		return w.base.GetStringSlice(key) // Let base handle string parsing
-	default:
+	}
+	if !overridden {
 		return w.base.GetStringSlice(key)
 	}
+	if items, ok := val.([]any); ok {
+		result := make([]string, 0, len(items))
+		for _, item := range items {
+			result = append(result, overrideText(item))
+		}
+		return result
+	}
+	return parseStringSlice(overrideText(val))
 }
 
 // GetStringMap retrieves a string map configuration value

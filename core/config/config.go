@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"maps"
 	"os"
-	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -133,92 +132,32 @@ func (c *config) GetString(key string) string {
 
 // GetInt retrieves an integer configuration value
 func (c *config) GetInt(key string) int {
-	val := c.GetString(key)
-	if val == "" {
-		return 0
-	}
-
-	i, err := strconv.Atoi(val)
-	if err != nil {
-		c.parseFailed(key, val, "int")
-	}
-	return i
+	return parseInt(key, c.GetString(key), c.parseFailed)
 }
 
 // GetInt64 retrieves an int64 configuration value
 func (c *config) GetInt64(key string) int64 {
-	val := c.GetString(key)
-	if val == "" {
-		return 0
-	}
-
-	i, err := strconv.ParseInt(val, 10, 64)
-	if err != nil {
-		c.parseFailed(key, val, "int64")
-	}
-	return i
+	return parseInt64(key, c.GetString(key), c.parseFailed)
 }
 
 // GetFloat64 retrieves a float64 configuration value
 func (c *config) GetFloat64(key string) float64 {
-	val := c.GetString(key)
-	if val == "" {
-		return 0
-	}
-
-	f, err := strconv.ParseFloat(val, 64)
-	if err != nil {
-		c.parseFailed(key, val, "float64")
-	}
-	return f
+	return parseFloat64(key, c.GetString(key), c.parseFailed)
 }
 
 // GetBool retrieves a boolean configuration value
 func (c *config) GetBool(key string) bool {
-	val := c.GetString(key)
-	if val == "" {
-		return false
-	}
-
-	b, err := strconv.ParseBool(val)
-	if err != nil {
-		c.parseFailed(key, val, "bool")
-	}
-	return b
+	return parseBool(key, c.GetString(key), c.parseFailed)
 }
 
 // GetDuration retrieves a time.Duration configuration value
 func (c *config) GetDuration(key string) time.Duration {
-	val := c.GetString(key)
-	if val == "" {
-		return 0
-	}
-
-	d, err := time.ParseDuration(val)
-	if err != nil {
-		c.parseFailed(key, val, "duration")
-	}
-	return d
+	return parseDuration(key, c.GetString(key), c.parseFailed)
 }
 
 // GetStringSlice retrieves a string slice configuration value
 func (c *config) GetStringSlice(key string) []string {
-	val := c.GetString(key)
-	if val == "" {
-		return []string{}
-	}
-
-	// Split by comma
-	parts := strings.Split(val, ",")
-	result := make([]string, 0, len(parts))
-	for _, part := range parts {
-		trimmed := strings.TrimSpace(part)
-		if trimmed != "" {
-			result = append(result, trimmed)
-		}
-	}
-
-	return result
+	return parseStringSlice(c.GetString(key))
 }
 
 // GetStringMap retrieves a string map configuration value
