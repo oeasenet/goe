@@ -98,7 +98,7 @@ func Middleware(config ...MiddlewareConfig) fiber.Handler {
 			trace.WithAttributes(
 				semconv.HTTPRequestMethodKey.String(c.Method()),
 				semconv.URLPath(c.Path()),
-				semconv.URLScheme(c.Protocol()),
+				semconv.URLScheme(c.Scheme()),
 				semconv.ServerAddress(c.Hostname()),
 				semconv.UserAgentOriginal(string(c.Request().Header.UserAgent())),
 				semconv.ClientAddress(c.IP()),

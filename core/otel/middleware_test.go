@@ -259,6 +259,16 @@ func TestMiddleware_CallerFormatterKeepsItsName(t *testing.T) {
 	}
 }
 
+// c.Protocol() is the HTTP version ("HTTP/1.1"); the scheme is c.Scheme().
+func TestMiddleware_URLSchemeIsTheScheme(t *testing.T) {
+	app, recorder := newTracedApp(t)
+	app.Get("/thing", func(c fiber.Ctx) error { return c.SendString("ok") })
+
+	request(t, app, http.MethodGet, "/thing")
+
+	assert.Equal(t, "http", attributes(onlySpan(t, recorder))["url.scheme"].AsString())
+}
+
 // The access log and the error handler above still need the handler's error.
 func TestMiddleware_ReturnsTheHandlerErrorUnchanged(t *testing.T) {
 	recorder := tracetest.NewSpanRecorder()
