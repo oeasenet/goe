@@ -265,57 +265,81 @@ func isNilError(err error) bool {
 	}
 }
 
+// ErrorStatus returns the status GOE's default error handler answers err with:
+// 400 for validation and bind failures, the code of a *fiber.Error, and 500
+// for anything else. A nil error is 200.
+//
+// Fiber runs the error handler after the handler chain returned, so middleware
+// inside the chain still sees the response's initial 200 when a handler
+// returned an error. Metrics and tracing use this to record the status the
+// client will get. An error handler installed with WithErrorHandler may answer
+// differently.
+func ErrorStatus(err error) int {
+	if err == nil {
+		return fiber.StatusOK
+	}
+	code, _ := errorResponse(err)
+	return code
+}
+
+// errorResponse maps err to the status and message the default error handler
+// answers with.
+func errorResponse(err error) (respCode int, message string) {
+	// Fiber v3.4 hardened its DefaultErrorHandler against typed-nil errors
+	// (gofiber/fiber#4407, #4372). GOE replaces that handler, so it has to
+	// carry the same guard: without it a typed-nil error panics here, and
+	// the handler runs outside the recover middleware on Fiber's own path.
+	if isNilError(err) {
+		err = nil
+	}
+
+	// Status code defaults to 500
+	respCode = fiber.StatusInternalServerError
+	// Set error message
+	message = utils.StatusMessage(respCode)
+
+	// Bind returned the bundled validator's typed error: the client sent
+	// a well-formed request that failed `validate` rules — 400, with the
+	// first failed rule's message as THE message. One error at a time, in
+	// declaration order: the client fixes it, resubmits, sees the next.
+	// Handlers that want every field at once can catch *ValidationError
+	// and render ve.Fields themselves.
+	if ve, ok := errors.AsType[*ValidationError](err); ok {
+		respCode = fiber.StatusBadRequest
+		message = ve.FirstMessage()
+	} else if rawVE, ok := errors.AsType[validator.ValidationErrors](err); ok {
+		// Raw go-playground errors, from a replacement validator
+		// installed with WithStructValidator or from user code. Same
+		// client fault, same rendering.
+		respCode = fiber.StatusBadRequest
+		message = newValidationError(rawVE).FirstMessage()
+	} else if bindErr, ok := errors.AsType[*fiber.BindError](err); ok {
+		// Bind could not parse the request at all — malformed JSON body,
+		// unconvertible query parameter, and so on. Fiber wraps these in
+		// *BindError with the failing source and field.
+		respCode = fiber.StatusBadRequest
+		message = "Invalid request: " + bindErr.Error()
+	} else if e, ok := errors.AsType[*fiber.Error](err); ok {
+		// errors.AsType can match a wrapped typed-nil *fiber.Error, so e
+		// itself must be checked as well; a typed-nil match keeps the
+		// default 500 response.
+		if e != nil {
+			respCode = e.Code
+			message = e.Message
+		}
+	} else if err != nil {
+		message = err.Error()
+	}
+	return respCode, message
+}
+
 // defaultErrorHandler creates a default error handler.
 //
 // Errors are not logged here: the access-log middleware already records status
 // and path for every request, so logging again would duplicate every 5xx.
 func defaultErrorHandler() fiber.ErrorHandler {
 	return func(ctx fiber.Ctx, err error) error {
-		// Fiber v3.4 hardened its DefaultErrorHandler against typed-nil errors
-		// (gofiber/fiber#4407, #4372). GOE replaces that handler, so it has to
-		// carry the same guard: without it a typed-nil error panics here, and
-		// this handler runs outside the recover middleware on Fiber's own path.
-		if isNilError(err) {
-			err = nil
-		}
-
-		// Status code defaults to 500
-		respCode := fiber.StatusInternalServerError
-		// Set error message
-		message := utils.StatusMessage(respCode)
-
-		// Bind returned the bundled validator's typed error: the client sent
-		// a well-formed request that failed `validate` rules — 400, with the
-		// first failed rule's message as THE message. One error at a time, in
-		// declaration order: the client fixes it, resubmits, sees the next.
-		// Handlers that want every field at once can catch *ValidationError
-		// and render ve.Fields themselves.
-		if ve, ok := errors.AsType[*ValidationError](err); ok {
-			respCode = fiber.StatusBadRequest
-			message = ve.FirstMessage()
-		} else if rawVE, ok := errors.AsType[validator.ValidationErrors](err); ok {
-			// Raw go-playground errors, from a replacement validator
-			// installed with WithStructValidator or from user code. Same
-			// client fault, same rendering.
-			respCode = fiber.StatusBadRequest
-			message = newValidationError(rawVE).FirstMessage()
-		} else if bindErr, ok := errors.AsType[*fiber.BindError](err); ok {
-			// Bind could not parse the request at all — malformed JSON body,
-			// unconvertible query parameter, and so on. Fiber wraps these in
-			// *BindError with the failing source and field.
-			respCode = fiber.StatusBadRequest
-			message = "Invalid request: " + bindErr.Error()
-		} else if e, ok := errors.AsType[*fiber.Error](err); ok {
-			// errors.AsType can match a wrapped typed-nil *fiber.Error, so e
-			// itself must be checked as well; a typed-nil match keeps the
-			// default 500 response.
-			if e != nil {
-				respCode = e.Code
-				message = e.Message
-			}
-		} else if err != nil {
-			message = err.Error()
-		}
+		respCode, message := errorResponse(err)
 		ctx.Status(respCode)
 
 		// If the format is forced to json or text through query parameter, then return the response in that format

@@ -1,6 +1,7 @@
 package http
 
 import (
+	"errors"
 	"fmt"
 	"io"
 	"net/http/httptest"
@@ -10,6 +11,7 @@ import (
 	"github.com/gofiber/fiber/v3"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/mock"
+	"github.com/stretchr/testify/require"
 	"go.uber.org/zap"
 )
 
@@ -124,3 +126,34 @@ func TestHTTP_ErrorHandler(t *testing.T) {
 type derefError struct{ msg string }
 
 func (e *derefError) Error() string { return e.msg }
+
+func TestErrorStatus(t *testing.T) {
+	type payload struct {
+		Name string `validate:"required"`
+	}
+	v, err := NewValidator()
+	require.NoError(t, err)
+	validation := v.Validate(payload{})
+	require.Error(t, validation)
+
+	var typedNil *fiber.Error
+
+	cases := []struct {
+		name string
+		err  error
+		want int
+	}{
+		{"nil", nil, fiber.StatusOK},
+		{"fiber error", fiber.ErrNotFound, fiber.StatusNotFound},
+		{"wrapped fiber error", fmt.Errorf("lookup: %w", fiber.NewError(fiber.StatusConflict, "taken")), fiber.StatusConflict},
+		{"validation error", validation, fiber.StatusBadRequest},
+		{"bind error", &fiber.BindError{Source: "body", Err: errors.New("bad json")}, fiber.StatusBadRequest},
+		{"plain error", errors.New("database down"), fiber.StatusInternalServerError},
+		{"typed nil", typedNil, fiber.StatusInternalServerError},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			assert.Equal(t, tc.want, ErrorStatus(tc.err))
+		})
+	}
+}
