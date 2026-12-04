@@ -151,12 +151,17 @@ func (s *EventStream) LastEventID() string { return s.lastEventID }
 
 // SSE returns a handler that serves a Server-Sent Events stream written by fn.
 //
-// fn runs after the handler returned, while the response is being written; it
-// returns when the stream should end. Use s.Context() to stop producing events
-// when the client leaves or the application stops. When the application starts
-// stopping, SSE sends a retry hint (WithReconnectDelay) once fn returned, then
-// ends the response; clients resume with Last-Event-ID elsewhere. A panic in fn
-// is recovered and logged. One line is logged when the stream ends.
+// fn runs on a goroutine of its own, started as the handler hands the stream
+// over, and returns when the stream should end. The middleware around the
+// handler finish the request while fn is already running, so inside fn read
+// from c and do not write to it: response headers are already on their way,
+// and a write to its locals would race with them.
+//
+// Use s.Context() to stop producing events when the client leaves or the
+// application stops. When the application starts stopping, SSE sends a retry
+// hint (WithReconnectDelay) once fn returned, then ends the response; clients
+// resume with Last-Event-ID elsewhere. A panic in fn is recovered and logged.
+// One line is logged when the stream ends.
 func SSE(fn func(c fiber.Ctx, s *EventStream) error, opts ...StreamOption) fiber.Handler {
 	settings := newStreamSettings(opts)
 	return func(c fiber.Ctx) error {
@@ -197,8 +202,10 @@ func (w *StreamWriter) Context() context.Context { return w.stream.ctx }
 // for example — with SSE's deadline and shutdown handling: each write gets the
 // write timeout instead of the whole response, and w.Context() is cancelled when
 // the client is gone or the application stops. Set the content type before
-// calling it. fn runs after the handler returned; a panic in fn is recovered and
-// logged, and one line is logged when the stream ends.
+// calling it. fn runs on a goroutine of its own, started as the handler hands
+// the stream over, while the middleware around the handler finish the request;
+// a panic in fn is recovered and logged, and one line is logged when the
+// stream ends.
 func SendStream(c fiber.Ctx, fn func(w *StreamWriter) error, opts ...StreamOption) error {
 	settings := newStreamSettings(opts)
 	return runStream(c, settings, false, func(st *stream) error {
@@ -248,7 +255,7 @@ func runStream(c fiber.Ctx, settings streamSettings, countEvents bool, body func
 	route := c.Route().Path
 	requestID := requestid.FromContext(c)
 
-	// The writer runs after the handler returned; keep Fiber from reusing c.
+	// The writer outlives the handler; keep Fiber from reusing c.
 	c.Abandon()
 
 	return c.SendStreamWriter(func(w *bufio.Writer) {

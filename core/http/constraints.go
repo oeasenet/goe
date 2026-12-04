@@ -45,7 +45,8 @@ func (*UUIDConstraint) Execute(param string, args ...string) bool {
 	return err == nil
 }
 
-// UIntConstraint validates that a route parameter is a valid unsigned integer
+// UIntConstraint validates that a route parameter is a positive integer: an
+// identifier or a page number. Zero does not match.
 type UIntConstraint struct{}
 
 // Name returns the constraint name for use in route definitions

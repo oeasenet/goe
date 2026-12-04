@@ -489,10 +489,11 @@ func (m *Module) abandonStart() {
 // OnStop drains the server: it stops accepting connections, closes idle ones
 // and waits for in-flight requests until ctx is done — goe.New bounds ctx with
 // goe.Options.DrainTimeout. Responses written meanwhile carry Connection:
-// close. When ctx ends first, the connections still open are closed, so their
-// requests end before the modules they use stop, and one warning reports how
-// many there were; that is the expected end of a drain with long requests or
-// streams, so it is not returned as an error.
+// close. When ctx ends first, the connections still open are closed and one
+// warning reports how many there were; that is the expected end of a drain
+// with long requests or streams, so it is not returned as an error. Closing a
+// connection ends its stream and fails its next write; a handler that is busy
+// elsewhere, in a query for one, runs on until that returns.
 func (m *Module) OnStop(ctx context.Context) error {
 	k := m.kernel.(*kernel)
 	k.logger.Info("HTTP server shutting down")
@@ -544,7 +545,10 @@ func (m *Module) Provide() contract.HTTPKernel {
 	return m.kernel
 }
 
-// SetupServiceMiddleware sets up the service injection middleware
+// SetupServiceMiddleware installs the service injection middleware with the
+// application, config and logger given. It leaves Services.Cache unset, so
+// GetCache returns nil behind it; goe.New does not use it and installs
+// CreateServiceMiddleware instead, which carries the cache as well.
 func (m *Module) SetupServiceMiddleware(app contract.Application, config contract.Config, logger contract.Logger) {
 	services := Services{
 		App:    app,
