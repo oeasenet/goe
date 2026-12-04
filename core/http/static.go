@@ -33,8 +33,38 @@ type StaticConfig struct {
 	// Default: false
 	Download bool
 
+	// AllowSymlinksOutsideRoot follows symbolic links that leave Root, and
+	// absolute ones. Without it such a link is answered 404, so a link inside
+	// the directory cannot expose files elsewhere on disk; relative links that
+	// stay inside Root are always followed. Turn it on only for links you
+	// placed yourself, such as public/uploads -> /var/data/uploads. StaticFS
+	// ignores it.
+	// Default: false
+	AllowSymlinksOutsideRoot bool
+
 	// Next defines a function to skip this middleware when returned true
 	Next func(c fiber.Ctx) bool
+}
+
+// fiberConfig maps the first of config, if any, onto the configuration of
+// Fiber's static middleware, serving from filesystem when it is not nil.
+func fiberConfig(filesystem fs.FS, config []StaticConfig) static.Config {
+	cfg := static.Config{FS: filesystem}
+	if len(config) == 0 {
+		return cfg
+	}
+
+	c := config[0]
+	if len(c.IndexNames) > 0 {
+		cfg.IndexNames = c.IndexNames
+	}
+	cfg.Browse = c.Browse
+	cfg.MaxAge = c.MaxAge
+	cfg.Compress = c.Compress
+	cfg.Download = c.Download
+	cfg.AllowSymlinksOutsideRoot = c.AllowSymlinksOutsideRoot
+	cfg.Next = c.Next
+	return cfg
 }
 
 // Static creates a static file serving handler using Fiber v3's static middleware
@@ -54,25 +84,7 @@ type StaticConfig struct {
 //		Compress:   true,
 //	}))
 func Static(root string, config ...StaticConfig) fiber.Handler {
-	cfg := static.Config{
-		FS: nil, // Use filesystem
-	}
-
-	// Apply custom config if provided
-	if len(config) > 0 {
-		c := config[0]
-
-		if len(c.IndexNames) > 0 {
-			cfg.IndexNames = c.IndexNames
-		}
-		cfg.Browse = c.Browse
-		cfg.MaxAge = c.MaxAge
-		cfg.Compress = c.Compress
-		cfg.Download = c.Download
-		cfg.Next = c.Next
-	}
-
-	return static.New(root, cfg)
+	return static.New(root, fiberConfig(nil, config))
 }
 
 // StaticFS creates a static file serving handler from an embedded filesystem
@@ -86,23 +98,5 @@ func Static(root string, config ...StaticConfig) fiber.Handler {
 //		IndexNames: []string{"index.html"},
 //	}))
 func StaticFS(filesystem fs.FS, config ...StaticConfig) fiber.Handler {
-	cfg := static.Config{
-		FS: filesystem,
-	}
-
-	// Apply custom config if provided
-	if len(config) > 0 {
-		c := config[0]
-
-		if len(c.IndexNames) > 0 {
-			cfg.IndexNames = c.IndexNames
-		}
-		cfg.Browse = c.Browse
-		cfg.MaxAge = c.MaxAge
-		cfg.Compress = c.Compress
-		cfg.Download = c.Download
-		cfg.Next = c.Next
-	}
-
-	return static.New("", cfg)
+	return static.New("", fiberConfig(filesystem, config))
 }
