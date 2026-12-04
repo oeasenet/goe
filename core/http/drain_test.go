@@ -189,3 +189,43 @@ func TestModule_StopBeforeServeRegisteredClosesTheListener(t *testing.T) {
 	_, err := net.DialTimeout("tcp", addr(), time.Second)
 	assert.Error(t, err, "the listener must be closed once OnStop returned")
 }
+
+// fx does not call OnStop for a hook whose OnStart failed. So when OnStart
+// gives up waiting, it has to stop the Listen call it started: one that binds
+// a moment later would serve an application that reported it failed to start.
+func TestOnStart_TimeoutStopsTheListener(t *testing.T) {
+	// Hold Listen between binding and serving until the test lets go. The
+	// address callback runs before anything reports the server ready.
+	release := make(chan struct{})
+	bound := make(chan string, 1)
+	k, _ := newTestKernel(t, nil,
+		WithHost("127.0.0.1"),
+		WithPort(0),
+		WithDisableStartupMessage(true),
+		WithListenerAddrFunc(func(a net.Addr) {
+			bound <- a.String()
+			<-release
+		}),
+	)
+	k.App().Get("/ping", func(c fiber.Ctx) error { return c.SendString("pong") })
+
+	module := &Module{kernel: k}
+	ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
+	defer cancel()
+
+	err := module.OnStart(ctx)
+	require.Error(t, err)
+	require.ErrorIs(t, err, context.DeadlineExceeded)
+
+	addr := <-bound
+	close(release)
+
+	// Listen goes on to serve; it must be shut down again without OnStop.
+	select {
+	case <-module.served:
+	case <-time.After(10 * time.Second):
+		t.Fatal("the Listen call started by a failed OnStart is still serving")
+	}
+	_, err = http.Get("http://" + addr + "/ping")
+	require.Error(t, err, "nothing may answer after a failed start")
+}

@@ -465,7 +465,24 @@ func (m *Module) OnStart(ctx context.Context) error {
 		}
 		return fmt.Errorf("failed to start HTTP server on %s: %w", addr, err)
 	case <-ctx.Done():
+		// fx calls OnStop only for hooks whose OnStart succeeded, so the Listen
+		// call above is stopped here: left alone, it could bind a moment from
+		// now and serve an application that reported it failed to start.
+		go m.abandonStart()
 		return fmt.Errorf("timed out starting HTTP server on %s: %w", addr, ctx.Err())
+	}
+}
+
+// abandonStartTimeout bounds the wait for a Listen call that outlived OnStart.
+const abandonStartTimeout = 30 * time.Second
+
+// abandonStart shuts down the server of an OnStart that gave up, waiting for
+// its Listen call to return.
+func (m *Module) abandonStart() {
+	ctx, cancel := context.WithTimeout(context.Background(), abandonStartTimeout)
+	defer cancel()
+	if err := m.shutdown(ctx); err != nil {
+		m.kernel.(*kernel).logger.Warn("HTTP server did not stop after a failed start", "error", err)
 	}
 }
 
