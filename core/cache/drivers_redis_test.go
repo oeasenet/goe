@@ -150,7 +150,7 @@ func TestRedisStoreIntegration(t *testing.T) {
 
 	t.Run("reset", func(t *testing.T) {
 		// Set multiple values
-		for i := 0; i < 5; i++ {
+		for i := range 5 {
 			key := "test:reset:" + string(rune('a'+i))
 			err := store.Set(key, []byte("value"), 10*time.Second)
 			assert.NoError(t, err)
@@ -161,7 +161,7 @@ func TestRedisStoreIntegration(t *testing.T) {
 		assert.NoError(t, err)
 
 		// Verify all are gone
-		for i := 0; i < 5; i++ {
+		for i := range 5 {
 			key := "test:reset:" + string(rune('a'+i))
 			retrieved, err := store.Get(key)
 			assert.NoError(t, err)
@@ -308,12 +308,10 @@ func TestRedisCacheAtomicEndToEndIntegration(t *testing.T) {
 	t.Run("concurrent increments never lose an update", func(t *testing.T) {
 		var wg sync.WaitGroup
 		for range 50 {
-			wg.Add(1)
-			go func() {
-				defer wg.Done()
+			wg.Go(func() {
 				_, err := c.Increment("hits")
 				assert.NoError(t, err)
-			}()
+			})
 		}
 		wg.Wait()
 

@@ -331,7 +331,7 @@ func TestManagerIntegration_MultipleQueues(t *testing.T) {
 	defer manager.Stop(ctx)
 
 	// Dispatch to different queues
-	for i := 0; i < 3; i++ {
+	for i := range 3 {
 		_, err = manager.Dispatch(ctx, &contract.JobDefinition{
 			Name:    "queue-test",
 			Payload: i,
@@ -435,7 +435,7 @@ func TestManagerIntegration_Stats(t *testing.T) {
 	defer manager.Stop(ctx)
 
 	// Dispatch some jobs
-	for i := 0; i < 5; i++ {
+	for i := range 5 {
 		_, err = manager.Dispatch(ctx, &contract.JobDefinition{
 			Name:    "stats-job",
 			Payload: i,

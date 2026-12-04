@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"os"
+	"slices"
 	"testing"
 
 	"go.mongodb.org/mongo-driver/v2/bson"
@@ -163,13 +164,7 @@ func TestIntegration_UpMigrations(t *testing.T) {
 	t.Logf("User indexes: %v", indexNames)
 
 	// Check for email index
-	hasEmailIndex := false
-	for _, name := range indexNames {
-		if name == "email_1" {
-			hasEmailIndex = true
-			break
-		}
-	}
+	hasEmailIndex := slices.Contains(indexNames, "email_1")
 	if !hasEmailIndex {
 		t.Error("Expected email_1 index to exist")
 	}
