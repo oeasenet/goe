@@ -7,6 +7,7 @@ import (
 	"go.mongodb.org/mongo-driver/v2/event"
 	"go.mongodb.org/mongo-driver/v2/mongo"
 	"go.mongodb.org/mongo-driver/v2/mongo/options"
+	"go.mongodb.org/mongo-driver/v2/x/mongo/driver/connstring"
 	"go.oease.dev/goe/v2/contract"
 )
 
@@ -16,7 +17,8 @@ import (
 // Credentials resolve URI-first: userinfo embedded in the URI wins, and the
 // separate MONGO_USERNAME/MONGO_PASSWORD variables fill in whenever the URI
 // carries none — the only way to pair a secret with a credential-free URI,
-// since code options deliberately cannot set either.
+// since code options deliberately cannot set either. An authSource or
+// authMechanism in such a URI applies to the credentials from the variables.
 func buildClientOptions(config contract.Config, customMonitor *event.CommandMonitor, logger contract.Logger) (*options.ClientOptions, string, error) {
 	// get uri and database
 	uri := config.GetString("MONGO_URI")
@@ -33,12 +35,10 @@ func buildClientOptions(config contract.Config, customMonitor *event.CommandMoni
 	opt.ApplyURI(uri)
 
 	// Environment credentials, applied only when the URI embeds none.
-	if opt.Auth == nil {
-		username := config.GetString("MONGO_USERNAME")
-		password := config.GetString("MONGO_PASSWORD")
-		if username != "" || password != "" {
-			opt.SetAuth(options.Credential{Username: username, Password: password})
-		}
+	username := config.GetString("MONGO_USERNAME")
+	password := config.GetString("MONGO_PASSWORD")
+	if (username != "" || password != "") && !hasUserinfo(opt.Auth) {
+		opt.SetAuth(envCredential(uri, opt.Auth, username, password))
 	}
 
 	if customMonitor != nil {
@@ -70,6 +70,38 @@ func buildClientOptions(config contract.Config, customMonitor *event.CommandMoni
 	}
 
 	return opt, dbName, nil
+}
+
+// hasUserinfo reports whether the credential the driver built from the URI
+// names a user or a password. A URI without userinfo still yields a credential
+// when it sets an auth mechanism.
+func hasUserinfo(fromURI *options.Credential) bool {
+	return fromURI != nil && (fromURI.Username != "" || fromURI.Password != "" || fromURI.PasswordSet)
+}
+
+// envCredential builds the credential for MONGO_USERNAME/MONGO_PASSWORD on top
+// of what the URI says about authentication, so that the two compose.
+//
+// With an auth mechanism in the URI the driver has built a credential that
+// carries the mechanism, its properties and its source; the user and password
+// are filled in. With an authSource alone the driver builds none (an auth
+// source without credentials is not a request to authenticate), so the source
+// is read from the URI with the driver's own parser. Dropping it would make
+// the driver authenticate against its default source, "admin", instead of the
+// database the URI names, and the startup ping would fail with an
+// authentication error.
+func envCredential(uri string, fromURI *options.Credential, username, password string) options.Credential {
+	var cred options.Credential
+	if fromURI != nil {
+		cred = *fromURI
+	} else if cs, err := connstring.ParseAndValidate(uri); err == nil {
+		// An invalid URI is reported by mongo.Connect, from ApplyURI.
+		cred.AuthSource = cs.AuthSource
+	}
+
+	cred.Username = username
+	cred.Password = password
+	return cred
 }
 
 // connect builds the client. The driver performs no I/O here; reachability is

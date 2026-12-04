@@ -243,6 +243,79 @@ func TestBuildClientOptions_URICredentialsWin(t *testing.T) {
 	assert.Equal(t, "uri-pass", opts.Auth.Password)
 }
 
+// The URI names the database the user is defined in; the credentials come from
+// the separate variables. The driver creates no credential for an authSource
+// alone, so it has to be carried into the one built here, or the driver
+// authenticates against its default source and the startup ping fails.
+func TestBuildClientOptions_EnvCredentialsKeepTheURIAuthSource(t *testing.T) {
+	tests := []struct {
+		name, uri, wantSource string
+	}{
+		{"authSource", "mongodb://db.internal:27017/?authSource=appdb", "appdb"},
+		{"authSource with other options", "mongodb://db.internal:27017/?replicaSet=rs0&authSource=appdb&tls=false", "appdb"},
+		{"case-insensitive option name", "mongodb://db.internal:27017/?authsource=appdb", "appdb"},
+		{"escaped value", "mongodb://db.internal:27017/?authSource=app%20db", "app db"},
+		{"several hosts", "mongodb://a.internal:27017,b.internal:27017/?authSource=appdb", "appdb"},
+		{"database in the path, authSource in the query", "mongodb://db.internal:27017/other?authSource=appdb", "appdb"},
+		{"no authSource: the driver's default stays", "mongodb://db.internal:27017/?replicaSet=rs0", ""},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			cfg := newMapConfig()
+			cfg.Set("MONGO_URI", tt.uri)
+			cfg.Set("MONGO_DB_NAME", "mydb")
+			cfg.Set("MONGO_USERNAME", "svc-user")
+			cfg.Set("MONGO_PASSWORD", "s3cret")
+
+			opts, _, err := buildClientOptions(cfg, nil, &nopLogger{})
+			require.NoError(t, err)
+			require.NoError(t, opts.Validate())
+			require.NotNil(t, opts.Auth)
+			assert.Equal(t, "svc-user", opts.Auth.Username)
+			assert.Equal(t, "s3cret", opts.Auth.Password)
+			assert.Equal(t, tt.wantSource, opts.Auth.AuthSource)
+		})
+	}
+}
+
+// A mechanism in the URI makes the driver create a credential without a user.
+// The separate variables still fill it in, and what the URI said about the
+// mechanism and its source stays.
+func TestBuildClientOptions_EnvCredentialsKeepTheURIAuthMechanism(t *testing.T) {
+	cfg := newMapConfig()
+	cfg.Set("MONGO_URI", "mongodb://db.internal:27017/?authMechanism=MONGODB-AWS")
+	cfg.Set("MONGO_DB_NAME", "mydb")
+	cfg.Set("MONGO_USERNAME", "access-key-id")
+	cfg.Set("MONGO_PASSWORD", "secret-access-key")
+
+	opts, _, err := buildClientOptions(cfg, nil, &nopLogger{})
+	require.NoError(t, err)
+	require.NoError(t, opts.Validate())
+	require.NotNil(t, opts.Auth)
+	assert.Equal(t, "access-key-id", opts.Auth.Username)
+	assert.Equal(t, "secret-access-key", opts.Auth.Password)
+	assert.Equal(t, "MONGODB-AWS", opts.Auth.AuthMechanism)
+	assert.Equal(t, "$external", opts.Auth.AuthSource)
+}
+
+// Credentials in the URI win as a whole: the separate variables do not
+// complete a URI that names a user.
+func TestBuildClientOptions_URIUserWithoutPasswordIsNotCompleted(t *testing.T) {
+	cfg := newMapConfig()
+	cfg.Set("MONGO_URI", "mongodb://uri-user@db.internal:27017/?authSource=appdb")
+	cfg.Set("MONGO_DB_NAME", "mydb")
+	cfg.Set("MONGO_USERNAME", "env-user")
+	cfg.Set("MONGO_PASSWORD", "env-pass")
+
+	opts, _, err := buildClientOptions(cfg, nil, &nopLogger{})
+	require.NoError(t, err)
+	require.NotNil(t, opts.Auth)
+	assert.Equal(t, "uri-user", opts.Auth.Username)
+	assert.Empty(t, opts.Auth.Password)
+	assert.Equal(t, "appdb", opts.Auth.AuthSource)
+}
+
 func TestBuildClientOptions_NoCredentialsAnywhere(t *testing.T) {
 	cfg := newMapConfig()
 	cfg.Set("MONGO_URI", "mongodb://db.internal:27017")

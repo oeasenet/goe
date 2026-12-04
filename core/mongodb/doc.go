@@ -28,7 +28,12 @@
 //
 // Credentials are the exception: MONGO_URI, MONGO_USERNAME and MONGO_PASSWORD
 // have no Option. Secrets stay in the environment; the separate credential
-// variables apply to any URI that embeds no userinfo of its own.
+// variables apply to any URI that embeds no userinfo of its own, and an
+// authSource or authMechanism in that URI applies to them:
+//
+//	MONGO_URI=mongodb://db:27017/?authSource=appdb
+//	MONGO_USERNAME=svc      # authenticated against appdb
+//	MONGO_PASSWORD=secret
 //
 // Startup is fail-fast: every configured connection is verified with a ping
 // (bounded by MONGO_PING_TIMEOUT) and an unreachable MongoDB aborts the
