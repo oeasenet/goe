@@ -260,6 +260,43 @@ func TestManagerIntegration_Retry(t *testing.T) {
 	assert.Equal(t, contract.JobStatusCompleted, job.Status())
 }
 
+// TestManagerIntegration_MissingHandlerExhaustsRetries guards the retry budget
+// of a job nobody can handle. The handler lookup failed before the attempt was
+// counted, so the failure path always saw zero attempts: it rescheduled the
+// job at the first backoff step, forever, and the job never reached the failed
+// state or the dead letter queue. A typo in a job name, or a rolling deploy in
+// which one replica does not have the handler yet, produced an endless error
+// loop once per backoff.
+func TestManagerIntegration_MissingHandlerExhaustsRetries(t *testing.T) {
+	manager := newTestManager(t)
+	manager.config.RetryBackoff = 50 * time.Millisecond
+
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	defer cancel()
+
+	require.NoError(t, manager.Start(ctx))
+	defer manager.Stop(ctx)
+
+	jobID, err := manager.Dispatch(ctx, &contract.JobDefinition{
+		Name:        "nobody-handles-this",
+		Payload:     "test",
+		MaxAttempts: 3,
+	})
+	require.NoError(t, err)
+
+	job := waitForJobStatus(t, manager, jobID, contract.JobStatusFailed)
+	assert.Equal(t, contract.JobStatusFailed, job.Status())
+	assert.Equal(t, 3, job.Attempts(), "a missing handler uses up the attempts like any other failure")
+	assert.Contains(t, job.LastError(), ErrHandlerNotFound.Error())
+
+	// The worker stores the failed status first and moves the job to the dead
+	// letter queue right after, so wait for that second step.
+	testutil.AssertEventually(t, func() bool {
+		dead, err := manager.redis.LLen(ctx, manager.dlqKey("default")).Result()
+		return err == nil && dead == 1
+	}, 30*time.Second, "the job should be in the dead letter queue")
+}
+
 func TestManagerIntegration_UniqueJob(t *testing.T) {
 	manager := newTestManager(t)
 

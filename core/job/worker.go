@@ -88,6 +88,12 @@ func (w *worker) processNextJob(ctx context.Context) {
 
 // processJob executes a single job
 func (w *worker) processJob(ctx context.Context, job *jobImpl) {
+	// Count the attempt before anything can fail. A job this process has no
+	// handler for is a failed attempt like any other: counted here, it goes
+	// through the retry budget and ends in the failed state and the dead
+	// letter queue. Counted after the lookup, it was retried forever.
+	job.attempts++
+
 	// Get handler
 	handler, ok := w.manager.getHandler(job.name)
 	if !ok {
@@ -99,7 +105,6 @@ func (w *worker) processJob(ctx context.Context, job *jobImpl) {
 	// Update job status
 	job.status = contract.JobStatusRunning
 	job.startedAt = time.Now()
-	job.attempts++
 	_ = w.manager.saveJob(ctx, job)
 
 	// Track active jobs

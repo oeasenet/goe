@@ -210,6 +210,11 @@
 //
 // After max retries are exhausted, jobs move to the dead letter queue.
 //
+// A job whose name has no handler registered in the process that picks it up
+// fails that attempt with ErrHandlerNotFound and is retried like any other
+// failure. During a rolling deploy a later attempt may reach a replica that
+// has the handler; a job nobody handles ends in the dead letter queue.
+//
 // # Statistics and Monitoring
 //
 // Get job system statistics:
