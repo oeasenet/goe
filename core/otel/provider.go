@@ -36,7 +36,7 @@ func NewProvider(ctx context.Context, config *Config, logger contract.Logger) (*
 	}
 
 	// Create trace exporter
-	exporter, err := createTraceExporter(ctx, config)
+	exporter, err := createTraceExporter(ctx, config, logger)
 	if err != nil {
 		return nil, fmt.Errorf("failed to create trace exporter: %w", err)
 	}
@@ -127,15 +127,19 @@ func createResource(ctx context.Context, config *Config) (*resource.Resource, er
 }
 
 // createTraceExporter creates a trace exporter based on configuration
-func createTraceExporter(ctx context.Context, config *Config) (sdktrace.SpanExporter, error) {
+func createTraceExporter(ctx context.Context, config *Config, logger contract.Logger) (sdktrace.SpanExporter, error) {
 	switch config.ExporterType() {
-	case "otlp":
-		return createOTLPExporter(ctx, config)
 	case "stdout":
 		return stdouttrace.New(stdouttrace.WithPrettyPrint())
 	case "none":
 		return &noopExporter{}, nil
-	default:
+	default: // "otlp", and any other value
+		// The OTLP exporter speaks gRPC only.
+		if protocol := config.OTLPProtocol(); !strings.EqualFold(strings.TrimSpace(protocol), "grpc") {
+			logger.Warn("Unsupported OTEL_EXPORTER_OTLP_PROTOCOL; only gRPC is supported, exporting over gRPC",
+				"protocol", protocol,
+			)
+		}
 		return createOTLPExporter(ctx, config)
 	}
 }

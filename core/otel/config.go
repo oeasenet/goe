@@ -128,7 +128,8 @@ func (c *Config) OTLPEndpoint() string {
 	return endpoint
 }
 
-// OTLPProtocol returns the OTLP protocol (grpc, http)
+// OTLPProtocol returns the OTLP protocol asked for. Only grpc is implemented;
+// the provider warns about any other value and exports over gRPC.
 func (c *Config) OTLPProtocol() string {
 	protocol := c.config.GetString("OTEL_EXPORTER_OTLP_PROTOCOL")
 	if protocol == "" {

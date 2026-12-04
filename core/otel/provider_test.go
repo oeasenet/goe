@@ -85,6 +85,38 @@ func TestNewProvider_NoWarningForTheDefaultPropagators(t *testing.T) {
 	assert.Empty(t, logger.warnings())
 }
 
+// Only the gRPC exporter exists. Asking for another protocol must say so
+// rather than export over gRPC without a word.
+func TestNewProvider_WarnsWhenTheOTLPProtocolIsNotGRPC(t *testing.T) {
+	// Nothing listens here and nothing is exported; the exporter connects
+	// only when it has a span to send.
+	otlp := map[string]any{"OTEL_EXPORTER_TYPE": "otlp", "OTEL_EXPORTER_OTLP_ENDPOINT": "127.0.0.1:1"}
+	with := func(protocol string) map[string]any {
+		values := maps.Clone(otlp)
+		values["OTEL_EXPORTER_OTLP_PROTOCOL"] = protocol
+		return values
+	}
+
+	_, logger := newProvider(t, with("http/protobuf"))
+	warns := logger.warnings()
+	require.Len(t, warns, 1)
+	assert.Contains(t, warns[0], "OTEL_EXPORTER_OTLP_PROTOCOL")
+	assert.Contains(t, warns[0], "http/protobuf")
+	assert.Contains(t, warns[0], "gRPC")
+
+	for _, protocol := range []string{"grpc", "GRPC", " grpc "} {
+		_, logger = newProvider(t, with(protocol))
+		assert.Empty(t, logger.warnings(), protocol)
+	}
+
+	_, logger = newProvider(t, otlp)
+	assert.Empty(t, logger.warnings(), "unset")
+
+	// The protocol plays no part when nothing is exported over OTLP.
+	_, logger = newProvider(t, map[string]any{"OTEL_EXPORTER_TYPE": "none", "OTEL_EXPORTER_OTLP_PROTOCOL": "http/protobuf"})
+	assert.Empty(t, logger.warnings())
+}
+
 // The two ways an exporter's connection can begin.
 const (
 	plaintext = "plaintext" // the HTTP/2 preface gRPC sends without TLS
