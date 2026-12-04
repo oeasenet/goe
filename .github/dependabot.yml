@@ -34,3 +34,39 @@ updates:
                 patterns:
                     - "github.com/stretchr/testify"
                     - "github.com/go-playground/validator*"
+            # The OpenTelemetry modules are released together and must move
+            # together: the SDK and the exporters require one API version.
+            opentelemetry:
+                patterns:
+                    - "go.opentelemetry.io/*"
+            golang-x:
+                patterns:
+                    - "golang.org/x/*"
+
+    # Workflow actions
+    -   package-ecosystem: "github-actions"
+        directory: "/"
+        schedule:
+            interval: "monthly"
+        commit-message:
+            prefix: "ci"
+        labels:
+            - "dependencies"
+        groups:
+            actions:
+                patterns:
+                    - "*"
+
+    # Documentation site (VitePress, built with Bun)
+    -   package-ecosystem: "bun"
+        directory: "/docs"
+        schedule:
+            interval: "monthly"
+        commit-message:
+            prefix: "deps(docs)"
+        labels:
+            - "dependencies"
+        groups:
+            docs:
+                patterns:
+                    - "*"
