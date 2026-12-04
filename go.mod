@@ -5,6 +5,7 @@ go 1.27.0
 require (
 	github.com/bytedance/sonic v1.15.5
 	github.com/go-playground/validator/v10 v10.30.6
+	github.com/go-sql-driver/mysql v1.11.0
 	github.com/gofiber/contrib/v3/zap v1.0.21
 	github.com/gofiber/fiber/v3 v3.7.0
 	github.com/gofiber/storage/badger/v2 v2.2.8
@@ -14,6 +15,7 @@ require (
 	github.com/gofiber/template/html/v3 v3.1.2
 	github.com/gofiber/utils/v2 v2.6.6
 	github.com/jackc/pgx/v5 v5.13.0
+	github.com/microsoft/go-mssqldb v1.12.0
 	github.com/prometheus/client_golang v1.25.0
 	github.com/redis/go-redis/v9 v9.24.1
 	github.com/robfig/cron/v3 v3.0.1
@@ -54,7 +56,6 @@ require (
 	github.com/go-logr/stdr v1.2.2 // indirect
 	github.com/go-playground/locales v0.14.2 // indirect
 	github.com/go-playground/universal-translator v0.18.2 // indirect
-	github.com/go-sql-driver/mysql v1.11.0 // indirect
 	github.com/gofiber/schema v1.11.1 // indirect
 	github.com/gofiber/template/v2 v2.1.8 // indirect
 	github.com/gogo/protobuf v1.3.2 // indirect
@@ -77,7 +78,6 @@ require (
 	github.com/mattn/go-colorable v0.1.16 // indirect
 	github.com/mattn/go-isatty v0.0.24 // indirect
 	github.com/mattn/go-sqlite3 v1.14.53 // indirect
-	github.com/microsoft/go-mssqldb v1.12.0 // indirect
 	github.com/molecule-man/go-brrr v1.3.1 // indirect
 	github.com/munnerz/goautoneg v0.0.0-20191010083416-a7dc8b61c822 // indirect
 	github.com/pandatix/go-abnf v0.5.5 // indirect
