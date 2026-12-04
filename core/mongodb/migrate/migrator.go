@@ -197,7 +197,7 @@ func (m *Migrator) upTo(ctx context.Context, targetVersion int64) (*MigrationRes
 		if err := m.runMigration(runCtx, mig, DirectionUp, batch); err != nil {
 			err = lockLostCause(runCtx, err)
 			// Mark as failed
-			_ = m.state.MarkFailed(ctx, mig.Version, mig.Name, err, time.Since(migStart).Milliseconds())
+			m.markFailed(ctx, mig, err, time.Since(migStart).Milliseconds())
 			return result, NewMigrationError(mig.Version, mig.Name, DirectionUp, err)
 		}
 
@@ -523,9 +523,45 @@ func (m *Migrator) acquireLock(ctx context.Context) (context.Context, func(), er
 	release := func() {
 		close(done)
 		cancel(nil)
-		_ = m.lock.Release(ctx)
+		if err := m.releaseLock(ctx); err != nil {
+			// The lock document then stays until it expires.
+			m.logError("Failed to release migration lock", "error", err)
+		}
 	}
 	return runCtx, release, nil
+}
+
+// cleanupTimeout bounds the work that has to happen even when the caller's
+// context is cancelled: recording a migration's outcome and releasing the lock.
+const cleanupTimeout = 10 * time.Second
+
+// cleanupContext returns a context for work that must not be skipped because
+// ctx is cancelled or past its deadline, which is the case exactly when a run
+// is interrupted by a shutdown or a deadline. It keeps the values of ctx and
+// has a short timeout of its own.
+func cleanupContext(ctx context.Context) (context.Context, context.CancelFunc) {
+	return context.WithTimeout(context.WithoutCancel(ctx), cleanupTimeout)
+}
+
+// releaseLock gives the migration lock back, also when ctx is cancelled.
+func (m *Migrator) releaseLock(ctx context.Context) error {
+	cleanupCtx, cancel := cleanupContext(ctx)
+	defer cancel()
+
+	return m.lock.Release(cleanupCtx)
+}
+
+// markFailed records a failed migration, also when ctx is cancelled, and logs
+// a record that could not be written: without it the next run would try the
+// half-applied migration again instead of stopping at a dirty state.
+func (m *Migrator) markFailed(ctx context.Context, mig *Migration, cause error, durationMs int64) {
+	cleanupCtx, cancel := cleanupContext(ctx)
+	defer cancel()
+
+	if err := m.state.MarkFailed(cleanupCtx, mig.Version, mig.Name, cause, durationMs); err != nil {
+		m.logError("Failed to record migration as failed",
+			"version", mig.Version, "name", mig.Name, "error", err)
+	}
 }
 
 // lockLostBefore returns an error when the lock is no longer held and the
@@ -547,19 +583,24 @@ func lockLostCause(runCtx context.Context, err error) error {
 	return err
 }
 
-// runMigration runs a single migration with timeout and state tracking
+// runMigration runs a single migration with timeout and state tracking.
+//
+// The timeout covers the migration itself. Its outcome is recorded on a
+// context of its own, so that a migration which succeeded close to the limit,
+// or while the caller's context was being cancelled, is recorded as applied
+// rather than failing on the state write and being marked failed.
 func (m *Migrator) runMigration(ctx context.Context, mig *Migration, direction Direction, batch int) error {
 	// Create context with timeout
-	ctx, cancel := context.WithTimeout(ctx, m.config.Timeout)
+	runCtx, cancel := context.WithTimeout(ctx, m.config.Timeout)
 	defer cancel()
 
 	migStart := time.Now()
 
 	var runErr error
 	if direction == DirectionUp {
-		runErr = mig.RunUp(ctx, m.db)
+		runErr = mig.RunUp(runCtx, m.db)
 	} else {
-		runErr = mig.RunDown(ctx, m.db)
+		runErr = mig.RunDown(runCtx, m.db)
 	}
 
 	durationMs := time.Since(migStart).Milliseconds()
@@ -567,6 +608,9 @@ func (m *Migrator) runMigration(ctx context.Context, mig *Migration, direction D
 	if runErr != nil {
 		return runErr
 	}
+
+	ctx, cancelRecord := cleanupContext(ctx)
+	defer cancelRecord()
 
 	// Update state
 	if direction == DirectionUp {
@@ -594,6 +638,13 @@ func (m *Migrator) runMigration(ctx context.Context, mig *Migration, direction D
 func (m *Migrator) log(msg string, args ...any) {
 	if m.logger != nil {
 		m.logger.Info(msg, args...)
+	}
+}
+
+// logError logs an error if a logger is available
+func (m *Migrator) logError(msg string, args ...any) {
+	if m.logger != nil {
+		m.logger.Error(msg, args...)
 	}
 }
 
