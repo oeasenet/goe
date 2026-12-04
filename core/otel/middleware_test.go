@@ -161,6 +161,104 @@ func TestMiddleware_SpanCarriesTheStatusTheClientGot(t *testing.T) {
 	}
 }
 
+// The route is known only after the chain ran; before, c.Route() is the
+// middleware's own Use("/") route, which named every span "METHOD /".
+func TestMiddleware_SpanIsNamedAfterTheMatchedRoute(t *testing.T) {
+	routes := func(app *fiber.App) {
+		app.Get("/", func(c fiber.Ctx) error { return c.SendString("home") })
+		app.Get("/users/:id", func(c fiber.Ctx) error { return c.SendString(c.Params("id")) })
+		app.Group("/api/v1").Post("/orders/:order/items", func(c fiber.Ctx) error { return fiber.ErrConflict })
+		app.Get("/panic/:id", func(c fiber.Ctx) error { panic("boom") })
+	}
+
+	tests := []struct {
+		method, target string
+		name, route    string // route "" means http.route must be absent
+	}{
+		{http.MethodGet, "/", "GET /", "/"},
+		{http.MethodGet, "/users/42", "GET /users/:id", "/users/:id"},
+		{http.MethodPost, "/api/v1/orders/7/items", "POST /api/v1/orders/:order/items", "/api/v1/orders/:order/items"},
+		{http.MethodGet, "/panic/1", "GET /panic/:id", "/panic/:id"},
+		// No route: the name is the method alone, so that paths probed by
+		// scanners do not each become a span name.
+		{http.MethodGet, "/nowhere/42", "GET", ""},
+		{http.MethodDelete, "/users/42", "DELETE", ""}, // 405
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.method+" "+tt.target, func(t *testing.T) {
+			app, recorder := newTracedApp(t)
+			routes(app)
+
+			request(t, app, tt.method, tt.target)
+
+			span := onlySpan(t, recorder)
+			attrs := attributes(span)
+			assert.Equal(t, tt.name, span.Name())
+			if tt.route == "" {
+				assert.NotContains(t, attrs, "http.route")
+			} else {
+				assert.Equal(t, tt.route, attrs["http.route"].AsString())
+			}
+			assert.Equal(t, tt.target, attrs["url.path"].AsString(), "the path as requested stays in url.path")
+		})
+	}
+}
+
+// A request that a middleware below this one answers never reaches a route.
+func TestMiddleware_SpanOfARequestRejectedBeforeRoutingHasNoRoute(t *testing.T) {
+	app, recorder := newTracedApp(t)
+	app.Use(func(c fiber.Ctx) error { return fiber.ErrUnauthorized })
+	app.Get("/users/:id", func(c fiber.Ctx) error { return c.SendString("never") })
+
+	require.Equal(t, 401, request(t, app, http.MethodGet, "/users/42"))
+
+	span := onlySpan(t, recorder)
+	assert.Equal(t, "GET", span.Name())
+	assert.NotContains(t, attributes(span), "http.route")
+}
+
+// Middleware() without a config names spans the same way.
+func TestMiddleware_ZeroConfigNamesSpansAfterTheRoute(t *testing.T) {
+	recorder := tracetest.NewSpanRecorder()
+	provider := sdktrace.NewTracerProvider(sdktrace.WithSpanProcessor(recorder))
+	t.Cleanup(func() { _ = provider.Shutdown(context.Background()) })
+
+	app := fiber.New()
+	app.Use(Middleware(MiddlewareConfig{Tracer: provider.Tracer("test")}))
+	app.Get("/users/:id", func(c fiber.Ctx) error { return c.SendString("ok") })
+
+	request(t, app, http.MethodGet, "/users/42")
+	assert.Equal(t, "GET /users/:id", onlySpan(t, recorder).Name())
+}
+
+// A formatter the caller supplied decides the name, as before; the route is
+// still recorded.
+func TestMiddleware_CallerFormatterKeepsItsName(t *testing.T) {
+	tests := []struct {
+		name      string
+		formatter func(fiber.Ctx) string
+		want      string
+	}{
+		{"its own name", func(c fiber.Ctx) string { return "inbound " + c.Method() }, "inbound GET"},
+		{"empty falls back to the path", func(fiber.Ctx) string { return "" }, "GET /users/42"},
+		{"the same text as the default", func(c fiber.Ctx) string { return c.Method() + " " + c.Route().Path }, "GET /"},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			app, recorder := newTracedApp(t, func(cfg *MiddlewareConfig) { cfg.SpanNameFormatter = tt.formatter })
+			app.Get("/users/:id", func(c fiber.Ctx) error { return c.SendString("ok") })
+
+			request(t, app, http.MethodGet, "/users/42")
+
+			span := onlySpan(t, recorder)
+			assert.Equal(t, tt.want, span.Name())
+			assert.Equal(t, "/users/:id", attributes(span)["http.route"].AsString())
+		})
+	}
+}
+
 // The access log and the error handler above still need the handler's error.
 func TestMiddleware_ReturnsTheHandlerErrorUnchanged(t *testing.T) {
 	recorder := tracetest.NewSpanRecorder()

@@ -1,6 +1,7 @@
 package otel
 
 import (
+	"reflect"
 	"strconv"
 
 	"github.com/gofiber/fiber/v3"
@@ -21,7 +22,11 @@ type MiddlewareConfig struct {
 	Propagators propagation.TextMapPropagator
 	// ServerName is the name of the server
 	ServerName string
-	// SpanNameFormatter is a function to format the span name
+	// SpanNameFormatter is a function to format the span name. It runs before
+	// the request is routed, so c.Route() is not the matched route yet. Leave
+	// it nil, or keep the one DefaultMiddlewareConfig sets, to have spans
+	// named "METHOD /route/:template" once the route is known, and by the
+	// method alone when no route matched.
 	SpanNameFormatter func(fiber.Ctx) string
 	// Skip is a function to skip the middleware for certain requests
 	Skip func(fiber.Ctx) bool
@@ -30,13 +35,23 @@ type MiddlewareConfig struct {
 // DefaultMiddlewareConfig returns the default middleware config
 func DefaultMiddlewareConfig(serviceName string) MiddlewareConfig {
 	return MiddlewareConfig{
-		Tracer:      otel.Tracer(serviceName),
-		Propagators: otel.GetTextMapPropagator(),
-		ServerName:  serviceName,
-		SpanNameFormatter: func(c fiber.Ctx) string {
-			return c.Method() + " " + c.Route().Path
-		},
+		Tracer:            otel.Tracer(serviceName),
+		Propagators:       otel.GetTextMapPropagator(),
+		ServerName:        serviceName,
+		SpanNameFormatter: defaultSpanName,
 	}
+}
+
+// defaultSpanName is the formatter DefaultMiddlewareConfig sets. The
+// middleware recognises it and names the span after the matched route instead,
+// which this function cannot know when it is called.
+func defaultSpanName(c fiber.Ctx) string {
+	return c.Method() + " " + c.Route().Path
+}
+
+// isDefaultSpanName reports whether formatter is defaultSpanName.
+func isDefaultSpanName(formatter func(fiber.Ctx) string) bool {
+	return reflect.ValueOf(formatter).Pointer() == reflect.ValueOf(defaultSpanName).Pointer()
 }
 
 // Middleware creates a Fiber middleware for OpenTelemetry tracing
@@ -52,11 +67,9 @@ func Middleware(config ...MiddlewareConfig) fiber.Handler {
 	if cfg.Propagators == nil {
 		cfg.Propagators = otel.GetTextMapPropagator()
 	}
-	if cfg.SpanNameFormatter == nil {
-		cfg.SpanNameFormatter = func(c fiber.Ctx) string {
-			return c.Method() + " " + c.Route().Path
-		}
-	}
+	// Without a formatter of the caller's, the span is named after the route
+	// once the chain has run.
+	nameAfterRoute := cfg.SpanNameFormatter == nil || isDefaultSpanName(cfg.SpanNameFormatter)
 
 	return func(c fiber.Ctx) error {
 		// Skip if configured
@@ -68,10 +81,15 @@ func Middleware(config ...MiddlewareConfig) fiber.Handler {
 		carrier := &headerCarrier{ctx: c}
 		ctx := cfg.Propagators.Extract(c.Context(), carrier)
 
-		// Create span name
-		spanName := cfg.SpanNameFormatter(c)
-		if spanName == "" {
-			spanName = c.Method() + " " + c.Path()
+		// Create span name. The route is not known yet, so the default starts
+		// as the method alone, which is also the name of a request that
+		// matches no route.
+		spanName := c.Method()
+		if !nameAfterRoute {
+			spanName = cfg.SpanNameFormatter(c)
+			if spanName == "" {
+				spanName = c.Method() + " " + c.Path()
+			}
 		}
 
 		// Start span
@@ -96,6 +114,16 @@ func Middleware(config ...MiddlewareConfig) fiber.Handler {
 		statusCode := fiber.StatusInternalServerError
 		description := "handler panicked"
 		defer func() {
+			// The chain has run, so c.Route() is the route that handled the
+			// request. Without a match it is still a middleware's own route.
+			if c.Matched() {
+				route := c.Route().Path
+				span.SetAttributes(semconv.HTTPRoute(route))
+				if nameAfterRoute {
+					span.SetName(c.Method() + " " + route)
+				}
+			}
+
 			span.SetAttributes(semconv.HTTPResponseStatusCode(statusCode))
 
 			// A server span is in error for a 5xx response only; a 4xx is the
