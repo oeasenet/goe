@@ -2,6 +2,7 @@ package http
 
 import (
 	"bytes"
+	"errors"
 	"io"
 	"net/http/httptest"
 	"strings"
@@ -138,4 +139,54 @@ func errorsJoined(errs []error) string {
 		b.WriteString("\n")
 	}
 	return b.String()
+}
+
+// min, max and len count characters for a string, items for a collection, and
+// compare the value itself for a number; the message has to say which.
+func TestFieldMessage_MinMaxLenFollowTheFieldKind(t *testing.T) {
+	type payload struct {
+		Name   string         `json:"name" validate:"min=3"`
+		Title  string         `json:"title" validate:"max=5"`
+		Code   string         `json:"code" validate:"len=4"`
+		Age    int            `json:"age" validate:"min=18"`
+		Qty    uint           `json:"qty" validate:"max=10"`
+		Rating float64        `json:"rating" validate:"len=5"`
+		Tags   []string       `json:"tags" validate:"max=2"`
+		Emails []string       `json:"emails" validate:"min=1"`
+		Pair   [3]int         `json:"pair" validate:"len=2"`
+		Attrs  map[string]int `json:"attrs" validate:"max=1"`
+		Limit  *int           `json:"limit" validate:"min=1"`
+	}
+	zero := 0
+
+	v, err := NewValidator()
+	require.NoError(t, err)
+	err = v.Validate(payload{
+		Name: "ab", Title: "too long", Code: "abc",
+		Age: 16, Qty: 11, Rating: 4,
+		Tags: []string{"a", "b", "c"}, Emails: nil,
+		Attrs: map[string]int{"a": 1, "b": 2},
+		Limit: &zero,
+	})
+
+	ve, ok := errors.AsType[*ValidationError](err)
+	require.True(t, ok, "expected a *ValidationError, got %v", err)
+
+	got := make(map[string]string, len(ve.Fields))
+	for _, f := range ve.Fields {
+		got[f.Field] = f.Message
+	}
+	assert.Equal(t, map[string]string{
+		"name":   "name must be at least 3 characters long",
+		"title":  "title must be at most 5 characters long",
+		"code":   "code must be exactly 4 characters long",
+		"age":    "age must be at least 18",
+		"qty":    "qty must be at most 10",
+		"rating": "rating must be exactly 5",
+		"tags":   "tags must contain at most 2 items",
+		"emails": "emails must contain at least 1 item",
+		"pair":   "pair must contain exactly 2 items",
+		"attrs":  "attrs must contain at most 1 item",
+		"limit":  "limit must be at least 1",
+	}, got)
 }

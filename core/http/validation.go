@@ -2,6 +2,7 @@ package http
 
 import (
 	"fmt"
+	"reflect"
 	"strings"
 
 	"github.com/go-playground/validator/v10"
@@ -92,11 +93,11 @@ func fieldMessage(e validator.FieldError) string {
 	case "email":
 		return fmt.Sprintf("%s must be a valid email address", field)
 	case "min":
-		return fmt.Sprintf("%s must be at least %s characters long", field, param)
+		return sizeMessage(e, "at least")
 	case "max":
-		return fmt.Sprintf("%s must be at most %s characters long", field, param)
+		return sizeMessage(e, "at most")
 	case "len":
-		return fmt.Sprintf("%s must be exactly %s characters long", field, param)
+		return sizeMessage(e, "exactly")
 	case "gt":
 		return fmt.Sprintf("%s must be greater than %s", field, param)
 	case "gte":
@@ -176,5 +177,25 @@ func fieldMessage(e validator.FieldError) string {
 			return fmt.Sprintf("%s failed validation on tag '%s=%s'", field, tag, param)
 		}
 		return fmt.Sprintf("%s failed validation on tag '%s'", field, tag)
+	}
+}
+
+// sizeMessage words a failed min, max or len rule for the kind of field it
+// was applied to: the rule counts characters for a string and items for a
+// slice, array or map, and compares the value itself for a number.
+func sizeMessage(e validator.FieldError, bound string) string {
+	field, param := e.Field(), e.Param()
+
+	switch e.Kind() {
+	case reflect.String:
+		return fmt.Sprintf("%s must be %s %s characters long", field, bound, param)
+	case reflect.Slice, reflect.Array, reflect.Map:
+		noun := "items"
+		if param == "1" {
+			noun = "item"
+		}
+		return fmt.Sprintf("%s must contain %s %s %s", field, bound, param, noun)
+	default:
+		return fmt.Sprintf("%s must be %s %s", field, bound, param)
 	}
 }
