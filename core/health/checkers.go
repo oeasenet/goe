@@ -2,6 +2,7 @@ package health
 
 import (
 	"context"
+	"crypto/rand"
 	"time"
 
 	"go.oease.dev/goe/v2/contract"
@@ -76,12 +77,16 @@ func (c *CacheChecker) Name() string {
 	return c.name
 }
 
-// Check performs the cache health check
+// Check performs the cache health check. The cache API takes no context, so
+// the check cannot be interrupted; the manager stops waiting for it at the
+// health timeout.
 func (c *CacheChecker) Check(ctx context.Context) contract.HealthCheckResult {
 	start := time.Now()
 
-	// Try to set and get a test value
-	testKey := "__health_check__"
+	// Try to set and get a test value. The key is unique to this run: with a
+	// shared one, an overlapping probe, or another replica on the same cache,
+	// could forget it between this run's set and get.
+	testKey := "__health_check__:" + rand.Text()
 	testValue := time.Now().UnixNano()
 
 	if err := c.cache.Set(testKey, testValue, time.Minute); err != nil {

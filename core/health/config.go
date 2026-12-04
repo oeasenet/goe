@@ -51,10 +51,11 @@ func (c *Config) ReadinessPath() string {
 	return path
 }
 
-// Timeout returns the maximum time for a health check
+// Timeout returns the maximum time for a health check: HEALTH_TIMEOUT, or 5
+// seconds when it is unset, zero or negative
 func (c *Config) Timeout() time.Duration {
 	timeout := c.config.GetDuration("HEALTH_TIMEOUT")
-	if timeout == 0 {
+	if timeout <= 0 {
 		return 5 * time.Second
 	}
 	return timeout

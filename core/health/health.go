@@ -2,6 +2,7 @@ package health
 
 import (
 	"context"
+	"errors"
 	"maps"
 	"sync"
 	"time"
@@ -123,7 +124,10 @@ func (m *Manager) GetCheckers() []contract.HealthChecker {
 	return checkers
 }
 
-// runChecks executes the given health checks concurrently
+// runChecks executes the given health checks concurrently and waits for them
+// until the health timeout, or ctx, ends. A check that has not finished by
+// then is reported down; a checker that ignores its context keeps running in
+// its goroutine, and its late result is dropped.
 func (m *Manager) runChecks(ctx context.Context, checkers map[string]contract.HealthChecker) contract.HealthReport {
 	// If no checkers registered, return up status
 	if len(checkers) == 0 {
@@ -134,26 +138,63 @@ func (m *Manager) runChecks(ctx context.Context, checkers map[string]contract.He
 	}
 
 	// Create timeout context if not already set
+	start := time.Now()
 	timeout := m.config.Timeout()
 	checkCtx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 
-	// Run all checks concurrently
-	results := make(map[string]contract.HealthCheckResult, len(checkers))
-	var resultsMu sync.Mutex
-	var wg sync.WaitGroup
+	// Run all checks concurrently. The channel holds every result, so a check
+	// that finishes after this function returned neither blocks nor touches
+	// the report.
+	type finished struct {
+		name   string
+		result contract.HealthCheckResult
+	}
+	done := make(chan finished, len(checkers))
 
 	for name, checker := range checkers {
-		wg.Go(func() {
-			result := m.runSingleCheck(checkCtx, checker)
-
-			resultsMu.Lock()
-			results[name] = result
-			resultsMu.Unlock()
-		})
+		go func() {
+			done <- finished{name: name, result: m.runSingleCheck(checkCtx, checker)}
+		}()
 	}
 
-	wg.Wait()
+	results := make(map[string]contract.HealthCheckResult, len(checkers))
+	for waiting := true; waiting && len(results) < len(checkers); {
+		select {
+		case f := <-done:
+			results[f.name] = f.result
+		case <-checkCtx.Done():
+			waiting = false
+		}
+	}
+
+	// Take the results that arrived together with the end of the wait, then
+	// report the checks still running as down.
+	for collecting := true; collecting && len(results) < len(checkers); {
+		select {
+		case f := <-done:
+			results[f.name] = f.result
+		default:
+			collecting = false
+		}
+	}
+	if len(results) < len(checkers) {
+		message := "check timed out"
+		if errors.Is(checkCtx.Err(), context.Canceled) {
+			message = "check cancelled"
+		}
+		now := time.Now()
+		for name := range checkers {
+			if _, ok := results[name]; !ok {
+				results[name] = contract.HealthCheckResult{
+					Status:    contract.HealthStatusDown,
+					Latency:   now.Sub(start),
+					Message:   message,
+					Timestamp: now,
+				}
+			}
+		}
+	}
 
 	// Determine overall status
 	overallStatus := contract.HealthStatusUp
