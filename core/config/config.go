@@ -14,8 +14,13 @@ import (
 
 // config implements the Config interface
 type config struct {
-	mu      sync.RWMutex
-	data    map[string]any
+	mu sync.RWMutex
+	// data holds what the env files, the environment and the sources supply;
+	// Reload rebuilds it.
+	data map[string]any
+	// written holds the values written with Set. They read before data and
+	// Reload leaves them alone.
+	written map[string]any
 	sources []contract.ConfigSource
 	cache   map[string]any
 
@@ -36,21 +41,21 @@ func New() contract.Config {
 	}
 
 	// Load default env files
-	c.loadEnvFiles()
+	c.loadEnvFiles(c.data)
 
 	// Load system environment variables
-	c.loadSystemEnv()
+	c.loadSystemEnv(c.data)
 
 	return c
 }
 
-// loadEnvFiles loads environment files in order
-func (c *config) loadEnvFiles() {
+// loadEnvFiles loads environment files into data in order
+func (c *config) loadEnvFiles(data map[string]any) {
 	// Always load .env first if it exists
-	c.loadEnvFile(".env")
+	c.loadEnvFile(data, ".env")
 
 	// Then load .local.env which can override .env values
-	c.loadEnvFile(".local.env")
+	c.loadEnvFile(data, ".local.env")
 
 	// Load environment-specific file based on GOE_ENV
 	env := os.Getenv("GOE_ENV")
@@ -59,30 +64,31 @@ func (c *config) loadEnvFiles() {
 	}
 
 	envFile := fmt.Sprintf(".%s.env", env)
-	c.loadEnvFile(envFile)
+	c.loadEnvFile(data, envFile)
 }
 
-// loadEnvFile loads a single env file (see parseEnvFile for the format)
-func (c *config) loadEnvFile(filename string) {
+// loadEnvFile loads a single env file into data (see parseEnvFile for the
+// format)
+func (c *config) loadEnvFile(data map[string]any, filename string) {
 	content, err := os.ReadFile(filename)
 	if err != nil {
 		return // File doesn't exist, skip
 	}
 	values, unbalanced := parseEnvFile(string(content))
 	for _, kv := range values {
-		c.data[kv[0]] = kv[1]
+		data[kv[0]] = kv[1]
 	}
 	for _, key := range unbalanced {
 		c.unbalancedQuotes(filename, key)
 	}
 }
 
-// loadSystemEnv loads system environment variables
-func (c *config) loadSystemEnv() {
+// loadSystemEnv loads system environment variables into data
+func (c *config) loadSystemEnv(data map[string]any) {
 	for _, env := range os.Environ() {
 		parts := strings.SplitN(env, "=", 2)
 		if len(parts) == 2 {
-			c.data[parts[0]] = parts[1]
+			data[parts[0]] = parts[1]
 		}
 	}
 }
@@ -106,7 +112,12 @@ func (c *config) Get(key string) any {
 		return cachedVal
 	}
 
-	// Read from data under the write lock to avoid stale reads
+	// Read under the write lock to avoid stale reads; a value written with
+	// Set comes before the loaded one
+	if val, ok := c.written[key]; ok {
+		c.cache[key] = val
+		return val
+	}
 	if val, ok := c.data[key]; ok {
 		c.cache[key] = val
 		return val
@@ -168,22 +179,29 @@ func (c *config) GetStringMap(key string) map[string]any {
 	result := make(map[string]any)
 	prefix := key + "."
 
-	for k, v := range c.data {
-		if after, ok := strings.CutPrefix(k, prefix); ok {
-			mapKey := after
-			result[mapKey] = v
+	// Loaded values first, then the written ones over them
+	for _, values := range []map[string]any{c.data, c.written} {
+		for k, v := range values {
+			if after, ok := strings.CutPrefix(k, prefix); ok {
+				mapKey := after
+				result[mapKey] = v
+			}
 		}
 	}
 
 	return result
 }
 
-// Set sets a configuration value
+// Set sets a configuration value. It takes precedence over the env files, the
+// environment and the sources, and stays in place when they are reloaded.
 func (c *config) Set(key string, value any) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 
-	c.data[key] = value
+	if c.written == nil {
+		c.written = make(map[string]any)
+	}
+	c.written[key] = value
 	delete(c.cache, key) // Invalidate cache
 }
 
@@ -192,6 +210,9 @@ func (c *config) Has(key string) bool {
 	c.mu.RLock()
 	defer c.mu.RUnlock()
 
+	if _, ok := c.written[key]; ok {
+		return true
+	}
 	_, ok := c.data[key]
 	return ok
 }
@@ -203,36 +224,40 @@ func (c *config) All() map[string]any {
 
 	result := make(map[string]any)
 	maps.Copy(result, c.data)
+	maps.Copy(result, c.written)
 
 	return result
 }
 
-// Reload reloads the configuration from sources
+// Reload reads the env files, the environment and the sources again. Values
+// written with Set are kept. When a source fails, the error is returned and
+// the configuration stays as it was before the call.
 func (c *config) Reload() error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 
-	// Clear cache
-	c.cache = make(map[string]any)
+	// Build the new data to the side; it replaces the current data only once
+	// every source has loaded
+	data := make(map[string]any)
 
-	// Clear data
-	c.data = make(map[string]any)
+	// Env files first (.env, then .local.env, then .{GOE_ENV}.env)
+	c.loadEnvFiles(data)
 
-	// Reload env files first (.env, then .local.env, then .{GOE_ENV}.env)
-	c.loadEnvFiles()
+	// The environment over the env files
+	c.loadSystemEnv(data)
 
-	// Reload system env last to ensure highest priority
-	c.loadSystemEnv()
-
-	// Reload from custom sources
+	// Custom sources last, over both
 	for _, source := range c.sources {
-		data, err := source.Load()
+		loaded, err := source.Load()
 		if err != nil {
 			return err
 		}
 
-		maps.Copy(c.data, data)
+		maps.Copy(data, loaded)
 	}
+
+	c.data = data
+	c.cache = make(map[string]any)
 
 	return nil
 }

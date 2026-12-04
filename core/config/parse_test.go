@@ -97,7 +97,7 @@ func loadEnv(t *testing.T, content string) map[string]any {
 	file := filepath.Join(t.TempDir(), ".env")
 	require.NoError(t, os.WriteFile(file, []byte(content), 0o600))
 	c := configWith(map[string]any{})
-	c.loadEnvFile(file)
+	c.loadEnvFile(c.data, file)
 	return c.data
 }
 
@@ -150,7 +150,7 @@ func loadEnvConfig(t *testing.T, content string) (*config, *warnRecorder) {
 	file := filepath.Join(t.TempDir(), ".env")
 	require.NoError(t, os.WriteFile(file, []byte(content), 0o600))
 	c := configWith(map[string]any{})
-	c.loadEnvFile(file)
+	c.loadEnvFile(c.data, file)
 	rec := &warnRecorder{}
 	AttachLogger(c, rec)
 	return c, rec

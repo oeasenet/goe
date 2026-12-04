@@ -2,6 +2,7 @@ package config
 
 import (
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"testing"
@@ -9,6 +10,7 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.oease.dev/goe/v2/contract"
 )
 
 // Helper function to change to a temporary directory for testing
@@ -334,6 +336,77 @@ func TestConfig_Reload(t *testing.T) {
 	err = cfg.Reload()
 	assert.NoError(t, err)
 	assert.Equal(t, "updated", cfg.GetString("APP_NAME"))
+}
+
+// The module reloads every 30 seconds; a value written with Set must still be
+// there afterwards, and must keep winning over the file it shadows.
+func TestConfig_ReloadKeepsValuesWrittenWithSet(t *testing.T) {
+	tempDir := changeToTempDir(t)
+	env := filepath.Join(tempDir, ".env")
+	require.NoError(t, os.WriteFile(env, []byte("APP_NAME=from_file\nDB.HOST=file-host\n"), 0644))
+
+	cfg := New()
+	cfg.Set("FEATURE_X", true)
+	cfg.Set("APP_NAME", "from_set")
+	cfg.Set("DB.PORT", "5432")
+
+	require.NoError(t, os.WriteFile(env, []byte("APP_NAME=changed\nDB.HOST=new-host\n"), 0644))
+	require.NoError(t, cfg.Reload())
+
+	assert.Equal(t, true, cfg.Get("FEATURE_X"))
+	assert.True(t, cfg.GetBool("FEATURE_X"))
+	assert.True(t, cfg.Has("FEATURE_X"))
+	assert.Equal(t, "from_set", cfg.GetString("APP_NAME"))
+	assert.Equal(t, "from_set", cfg.All()["APP_NAME"])
+	assert.Equal(t, true, cfg.All()["FEATURE_X"])
+	assert.Equal(t, map[string]any{"HOST": "new-host", "PORT": "5432"}, cfg.GetStringMap("DB"),
+		"the reloaded file and the values written with Set, together")
+}
+
+// stubSource is a ConfigSource that loads fixed values or fails.
+type stubSource struct {
+	values map[string]any
+	err    error
+}
+
+func (s *stubSource) Name() string                             { return "stub" }
+func (s *stubSource) Load() (map[string]any, error)            { return s.values, s.err }
+func (s *stubSource) Watch(func(map[string]any)) error         { return nil }
+func (s *stubSource) failWith(err error) contract.ConfigSource { s.err = err; return s }
+
+// A reload that fails part-way leaves the configuration as it was: not the
+// new files without the sources, and not half of the sources.
+func TestConfig_FailedReloadKeepsThePreviousConfig(t *testing.T) {
+	tempDir := changeToTempDir(t)
+	env := filepath.Join(tempDir, ".env")
+	require.NoError(t, os.WriteFile(env, []byte("APP_NAME=initial\nONLY_BEFORE=1\n"), 0644))
+
+	cfg := New().(*config)
+	remote := &stubSource{values: map[string]any{"REMOTE": "v1"}}
+	broken := &stubSource{}
+	cfg.AddSource(remote)
+	cfg.AddSource(broken)
+	require.NoError(t, cfg.Reload())
+	require.Equal(t, "v1", cfg.GetString("REMOTE"))
+	before := cfg.All()
+
+	require.NoError(t, os.WriteFile(env, []byte("APP_NAME=updated\n"), 0644))
+	remote.values = map[string]any{"REMOTE": "v2"}
+	failure := errors.New("source unreachable")
+	broken.failWith(failure)
+
+	require.ErrorIs(t, cfg.Reload(), failure)
+	assert.Equal(t, before, cfg.All())
+	assert.Equal(t, "initial", cfg.GetString("APP_NAME"))
+	assert.Equal(t, "1", cfg.GetString("ONLY_BEFORE"))
+	assert.Equal(t, "v1", cfg.GetString("REMOTE"))
+
+	// Once the source recovers, the reload goes through as a whole.
+	broken.failWith(nil)
+	require.NoError(t, cfg.Reload())
+	assert.Equal(t, "updated", cfg.GetString("APP_NAME"))
+	assert.False(t, cfg.Has("ONLY_BEFORE"))
+	assert.Equal(t, "v2", cfg.GetString("REMOTE"))
 }
 
 func TestConfig_EnvFilePriority(t *testing.T) {
