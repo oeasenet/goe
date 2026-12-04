@@ -3,6 +3,7 @@ package db
 import (
 	"context"
 	"fmt"
+	"net/url"
 	"strings"
 	"time"
 
@@ -147,7 +148,7 @@ func (dbm *DatabaseModule) buildDSN(name, driver, configPrefix string) (string, 
 	user := dbm.config.GetString(configPrefix + "USERNAME")
 	pass := dbm.config.GetString(configPrefix + "PASSWORD")
 	charset := dbm.config.GetString(configPrefix + "CHARSET")
-	timezone := dbm.config.GetString(configPrefix + "TIMEZONE") // URL encode this if needed
+	timezone := dbm.config.GetString(configPrefix + "TIMEZONE")
 
 	// SQLite specific: dbname is the file path
 	if strings.ToLower(driver) == "sqlite" || strings.ToLower(driver) == "sqlite3" {
@@ -176,16 +177,21 @@ func (dbm *DatabaseModule) buildDSN(name, driver, configPrefix string) (string, 
 		if port == "" {
 			port = "3306"
 		}
-		dsn := fmt.Sprintf("%s:%s@tcp(%s:%s)/%s?charset=%s&parseTime=True", user, pass, host, port, dbname, charset)
-		if timezone != "" {
-			// MySQL's loc parameter needs to be URL encoded if it contains special characters.
-			// For simplicity, assuming common values like "Local" or "UTC" don't need encoding here.
-			// Consider using net/url.QueryEscape for robust timezone handling.
-			dsn = fmt.Sprintf("%s&loc=%s", dsn, timezone)
-		} else {
-			dsn = fmt.Sprintf("%s&loc=Local", dsn) // GORM default
+		if timezone == "" {
+			timezone = "Local" // GORM default
 		}
-		return dsn, nil
+		// go-sql-driver/mysql splits the DSN at its last slash, takes the user
+		// and password as they are, path-unescapes the database name and
+		// query-unescapes parameter values. A zone name such as Asia/Shanghai
+		// therefore has to be escaped, or its slash is taken for the one
+		// before the database name and the DSN does not parse. A zone that
+		// was escaped by hand to get around that (Asia%2FShanghai) is taken
+		// as the zone it names; no zone name contains a percent sign.
+		if unescaped, err := url.PathUnescape(timezone); err == nil {
+			timezone = unescaped
+		}
+		return fmt.Sprintf("%s:%s@tcp(%s:%s)/%s?charset=%s&parseTime=True&loc=%s",
+			user, pass, host, port, url.PathEscape(dbname), charset, url.QueryEscape(timezone)), nil
 	case "pgsql", "postgres", "postgresql":
 		// dsn := "host=localhost user=gorm password=gorm dbname=gorm port=5432 sslmode=disable TimeZone=Asia/Shanghai"
 		if port == "" {
@@ -212,12 +218,22 @@ func (dbm *DatabaseModule) buildDSN(name, driver, configPrefix string) (string, 
 		}
 		// TrustServerCertificate might be needed for self-signed certs: &trustservercertificate=true
 		trustCert := dbm.config.GetString(configPrefix + "TRUST_SERVER_CERTIFICATE")
-		connString := fmt.Sprintf("sqlserver://%s:%s@%s:%s?database=%s&encrypt=%s",
-			user, pass, host, port, dbname, encrypt)
+		// The DSN is a URL: user, password and parameter values are escaped
+		// so that a character with a meaning in a URL (/ ? # % @ : & space)
+		// reaches the driver as configured.
+		query := url.Values{}
+		query.Set("database", dbname)
+		query.Set("encrypt", encrypt)
 		if trustCert != "" {
-			connString += "&trustservercertificate=" + trustCert
+			query.Set("trustservercertificate", trustCert)
 		}
-		return connString, nil
+		connURL := url.URL{
+			Scheme:   "sqlserver",
+			User:     url.UserPassword(user, pass),
+			Host:     host + ":" + port,
+			RawQuery: query.Encode(),
+		}
+		return connURL.String(), nil
 	default:
 		return "", fmt.Errorf("cannot build DSN for unsupported driver: %s for connection '%s'", driver, name)
 	}
