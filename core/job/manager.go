@@ -46,6 +46,36 @@ end
 return promoted
 `)
 
+// replaceIfUnchangedScript is a compare-and-set on one string key: the new
+// value is stored only if the key still holds the value the caller read.
+//
+// KEYS[1] = key
+// ARGV[1] = the value that was read
+// ARGV[2] = the value to store
+//
+// Returns 1 if the value was replaced, 0 if the key holds something else.
+var replaceIfUnchangedScript = redis.NewScript(`
+if redis.call('GET', KEYS[1]) == ARGV[1] then
+    redis.call('SET', KEYS[1], ARGV[2])
+    return 1
+end
+return 0
+`)
+
+// deleteIfEqualScript deletes a key only if it holds the given value, so that
+// an owner releases its own reservation and never a later one.
+//
+// KEYS[1] = key
+// ARGV[1] = the value the key must hold
+//
+// Returns 1 if the key was deleted, 0 otherwise.
+var deleteIfEqualScript = redis.NewScript(`
+if redis.call('GET', KEYS[1]) == ARGV[1] then
+    return redis.call('DEL', KEYS[1])
+end
+return 0
+`)
+
 // Manager implements the contract.JobManager interface
 type Manager struct {
 	config  *Config
@@ -337,7 +367,15 @@ func (m *Manager) DispatchMany(ctx context.Context, jobs []*contract.JobDefiniti
 	return ids, nil
 }
 
-// Cancel cancels a pending or scheduled job
+// Cancel cancels a pending or scheduled job.
+//
+// A cancelled job is not run: its id is taken out of the queue it was waiting
+// in, and a worker that still gets hold of the id skips the job when it loads
+// it and sees the cancelled status. The job's uniqueness key is released, so
+// the same unique job can be dispatched again at once.
+//
+// Cancel does not interrupt work in progress. A job that a worker loaded
+// before the cancellation was stored runs to its end.
 func (m *Manager) Cancel(ctx context.Context, jobID string) error {
 	job, err := m.getJobInternal(ctx, jobID)
 	if err != nil {
@@ -368,6 +406,17 @@ func (m *Manager) Cancel(ctx context.Context, jobID string) error {
 	} else {
 		queueKey := m.queueKey(job.queue)
 		m.redis.LRem(ctx, queueKey, 0, jobID)
+	}
+
+	// Release the uniqueness key, as the worker does when a job ends. Only
+	// this job's reservation: once UniqueFor has run out another job may hold
+	// the key, and that one must keep it.
+	if job.uniqueKey != "" {
+		uniqueKeyRedis := m.uniqueKey(job.queue, job.uniqueKey)
+		if err := deleteIfEqualScript.Run(ctx, m.redis, []string{uniqueKeyRedis}, jobID).Err(); err != nil {
+			m.logger.Warn("Failed to release uniqueness key of cancelled job",
+				"id", jobID, "unique_key", job.uniqueKey, "error", err)
+		}
 	}
 
 	m.logger.Debug("Cancelled job", "id", jobID)
@@ -729,15 +778,51 @@ func (m *Manager) runPromoter(ctx context.Context) {
 
 				// Update status for each promoted job
 				for _, jobID := range result {
-					job, err := m.getJobInternal(ctx, jobID)
-					if err == nil {
-						job.status = contract.JobStatusPending
-						_ = m.saveJob(ctx, job)
-					}
+					m.markPromoted(ctx, jobID)
 				}
 			}
 		}
 	}
+}
+
+// markPromoted records that a job the promoter moved to the ready list is
+// now pending — provided nothing else has touched the job since.
+//
+// The job is already in the ready list when this runs, so a worker may have
+// taken it, and even finished it, and Cancel may have cancelled it. The
+// record is therefore changed only while its status is still scheduled, and
+// written with a compare-and-set against the bytes that were read: a record
+// that moved on in the meantime is left as it is.
+func (m *Manager) markPromoted(ctx context.Context, jobID string) {
+	key := m.jobKey(jobID)
+
+	read, err := m.redis.Get(ctx, key).Bytes()
+	if err != nil {
+		return
+	}
+	data, err := unmarshalJobData(read)
+	if err != nil || data.Status != contract.JobStatusScheduled {
+		return
+	}
+
+	data.Status = contract.JobStatusPending
+	updated, err := data.marshal()
+	if err != nil {
+		return
+	}
+	if _, err := m.replaceIfUnchanged(ctx, key, read, updated); err != nil {
+		m.logger.Warn("Failed to mark promoted job as pending", "job_id", jobID, "error", err)
+	}
+}
+
+// replaceIfUnchanged stores updated under key only if the key still holds
+// exactly the bytes in read, and reports whether it did.
+func (m *Manager) replaceIfUnchanged(ctx context.Context, key string, read, updated []byte) (bool, error) {
+	swapped, err := replaceIfUnchangedScript.Run(ctx, m.redis, []string{key}, read, updated).Int()
+	if err != nil {
+		return false, err
+	}
+	return swapped == 1, nil
 }
 
 // trackQueue ensures a queue is being watched

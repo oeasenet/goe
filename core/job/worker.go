@@ -70,6 +70,15 @@ func (w *worker) processNextJob(ctx context.Context) {
 		return
 	}
 
+	// A cancelled job is not run. Its id can still arrive here: Cancel only
+	// removes it from the queue it believes the job is in, and the job may
+	// have been moved, or taken off the queue, in the same moment.
+	if job.status == contract.JobStatusCancelled {
+		w.manager.logger.Debug("Skipping cancelled job", "job_id", jobID, "name", job.name)
+		w.manager.redis.LRem(ctx, processingKey, 0, jobID)
+		return
+	}
+
 	// Process the job
 	w.processJob(ctx, job)
 
