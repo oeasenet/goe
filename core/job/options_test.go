@@ -333,7 +333,7 @@ func TestNewRedisClient_EnvURLPassthrough(t *testing.T) {
 
 	client, err := newRedisClient(LoadConfig(cfg))
 	require.NoError(t, err)
-	defer client.Close()
+	defer func() { _ = client.Close() }()
 
 	opts := clientOptions(t, client)
 	assert.Equal(t, "redis.internal:6399", opts.Addr)
@@ -351,7 +351,7 @@ func TestNewRedisClient_URLCredentialFill(t *testing.T) {
 
 		client, err := newRedisClient(cfg)
 		require.NoError(t, err)
-		defer client.Close()
+		defer func() { _ = client.Close() }()
 
 		opts := clientOptions(t, client)
 		assert.Equal(t, "svc-user", opts.Username)
@@ -367,7 +367,7 @@ func TestNewRedisClient_URLCredentialFill(t *testing.T) {
 
 		client, err := newRedisClient(cfg)
 		require.NoError(t, err)
-		defer client.Close()
+		defer func() { _ = client.Close() }()
 
 		opts := clientOptions(t, client)
 		assert.Equal(t, "url-user", opts.Username)
@@ -402,6 +402,6 @@ func TestOptions_ErrorMessagesNameTheOption(t *testing.T) {
 	_, _, errs := resolveConfig(newMockConfig(), []Option{WithRedisPoolSize(-5)})
 	require.Len(t, errs, 1)
 	assert.Contains(t, errs[0].Error(), "WithRedisPoolSize")
-	var joined error = errors.Join(errs...)
+	joined := errors.Join(errs...)
 	assert.Contains(t, joined.Error(), "job option 1")
 }

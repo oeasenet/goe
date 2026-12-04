@@ -241,7 +241,7 @@ func TestCreatePools_EnvURLPassthrough(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, "single", mode)
 	require.Len(t, pools, 1)
-	defer pools[0].Close()
+	defer func() { _ = pools[0].Close() }()
 
 	opts := pools[0].(*ClientPool).Client().Options()
 	assert.Equal(t, "redis.internal:6399", opts.Addr)
@@ -261,7 +261,7 @@ func TestCreatePools_EnvCredentialOverlay(t *testing.T) {
 		require.NoError(t, err)
 		require.Equal(t, "single", mode)
 		require.Len(t, pools, 1)
-		defer pools[0].Close()
+		defer func() { _ = pools[0].Close() }()
 
 		opts := pools[0].(*ClientPool).Client().Options()
 		assert.Equal(t, "svc-user", opts.Username)
@@ -278,7 +278,7 @@ func TestCreatePools_EnvCredentialOverlay(t *testing.T) {
 		pools, _, err := createPools(cfg)
 		require.NoError(t, err)
 		require.Len(t, pools, 1)
-		defer pools[0].Close()
+		defer func() { _ = pools[0].Close() }()
 
 		opts := pools[0].(*ClientPool).Client().Options()
 		assert.Equal(t, "url-user", opts.Username)
@@ -294,7 +294,7 @@ func TestCreatePools_EnvCredentialOverlay(t *testing.T) {
 		require.NoError(t, err)
 		require.Equal(t, "sentinel", mode)
 		require.Len(t, pools, 1)
-		defer pools[0].Close()
+		defer func() { _ = pools[0].Close() }()
 
 		opts := pools[0].(*FailoverPool).Client().Options()
 		assert.Equal(t, "svc-user", opts.Username)
@@ -310,7 +310,7 @@ func TestCreatePools_EnvCredentialOverlay(t *testing.T) {
 		require.NoError(t, err)
 		require.Equal(t, "cluster", mode)
 		require.Len(t, pools, 1)
-		defer pools[0].Close()
+		defer func() { _ = pools[0].Close() }()
 
 		opts := pools[0].(*ClusterPool).Client().Options()
 		assert.Equal(t, "svc-user", opts.Username)

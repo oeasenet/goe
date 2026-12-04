@@ -87,7 +87,7 @@ func (h *popCounter) ProcessPipelineHook(next redis.ProcessPipelineHook) redis.P
 func TestWorker_RedisOutageIsLoggedAndBackedOff(t *testing.T) {
 	logger := &recordingLogger{}
 	m := newOfflineManager(logger)
-	defer m.redis.Close()
+	defer func() { _ = m.redis.Close() }()
 
 	pops := &popCounter{}
 	m.redis.AddHook(pops)
@@ -141,7 +141,7 @@ func TestWorker_RedisOutageIsLoggedAndBackedOff(t *testing.T) {
 // from the initial value up to the cap, and starts over after a success.
 func TestWorker_PopFailureBackoff(t *testing.T) {
 	m := newOfflineManager(&nopLogger{})
-	defer m.redis.Close()
+	defer func() { _ = m.redis.Close() }()
 
 	w := newWorker(m, "default", 0)
 	require.Equal(t, popRetryInitialDelay, w.popRetryInitial)
@@ -172,7 +172,7 @@ func TestWorker_PopFailureBackoff(t *testing.T) {
 func TestWorker_OutageIsLoggedOncePerManager(t *testing.T) {
 	logger := &recordingLogger{}
 	m := newOfflineManager(logger)
-	defer m.redis.Close()
+	defer func() { _ = m.redis.Close() }()
 
 	a, b := newWorker(m, "default", 0), newWorker(m, "emails", 0)
 

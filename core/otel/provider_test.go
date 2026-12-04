@@ -131,7 +131,7 @@ func exporterConnection(t *testing.T, endpointFormat string, values map[string]a
 	t.Helper()
 	listener, err := net.Listen("tcp", "127.0.0.1:0")
 	require.NoError(t, err)
-	defer listener.Close()
+	defer func() { _ = listener.Close() }()
 
 	first := make(chan []byte, 1)
 	go func() {
@@ -139,7 +139,7 @@ func exporterConnection(t *testing.T, endpointFormat string, values map[string]a
 		if err != nil {
 			return
 		}
-		defer conn.Close()
+		defer func() { _ = conn.Close() }()
 		_ = conn.SetReadDeadline(time.Now().Add(5 * time.Second))
 		buf := make([]byte, 24)
 		n, _ := conn.Read(buf)
@@ -227,7 +227,7 @@ func TestCreateResource_CarriesTheConfiguredResourceAttributes(t *testing.T) {
 
 	attrs := map[string]string{}
 	for _, kv := range res.Attributes() {
-		attrs[string(kv.Key)] = kv.Value.Emit()
+		attrs[string(kv.Key)] = kv.Value.String()
 	}
 	assert.Equal(t, "production", attrs["deployment.environment"])
 	assert.Equal(t, "us-east-1", attrs["cloud.region"])

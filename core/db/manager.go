@@ -397,7 +397,7 @@ func (l *GoeGormLogger) Trace(ctx context.Context, begin time.Time, fc func() (s
 		)
 
 	// Regular queries are per-op detail.
-	case l.level >= gormlogger.Info && !(notFound && l.ignoreRecordNotFound):
+	case l.level >= gormlogger.Info && (!notFound || !l.ignoreRecordNotFound):
 		sql, rows := fc()
 		l.goeLogger.Debug("GORM SQL query",
 			"elapsed_ms", elapsedMs,
