@@ -278,6 +278,125 @@ func TestCache_GetWithDefault(t *testing.T) {
 	})
 }
 
+// TestCache_GetWithDefault_DefaultOfAnotherType guards a panic: the default was
+// assigned with reflection and no type check, so the everyday call
+// GetWithDefault(key, &i64, 0) — an untyped 0 is an int — took the process
+// down with "value of type int is not assignable to type int64".
+func TestCache_GetWithDefault_DefaultOfAnotherType(t *testing.T) {
+	// A store that never holds anything: every call takes the default branch.
+	c := New(&inMemoryStore{data: map[string][]byte{}}, "test", 0)
+
+	t.Run("untyped integer into int64", func(t *testing.T) {
+		var n int64
+		require.NotPanics(t, func() {
+			require.NoError(t, c.GetWithDefault("n", &n, 7))
+		})
+		assert.Equal(t, int64(7), n)
+	})
+
+	t.Run("untyped float into float32", func(t *testing.T) {
+		var f float32
+		require.NotPanics(t, func() {
+			require.NoError(t, c.GetWithDefault("f", &f, 1.5))
+		})
+		assert.Equal(t, float32(1.5), f)
+	})
+
+	t.Run("integer into a named duration", func(t *testing.T) {
+		var d time.Duration
+		require.NotPanics(t, func() {
+			require.NoError(t, c.GetWithDefault("d", &d, 5))
+		})
+		assert.Equal(t, time.Duration(5), d)
+	})
+
+	t.Run("string into a byte slice", func(t *testing.T) {
+		var b []byte
+		require.NotPanics(t, func() {
+			require.NoError(t, c.GetWithDefault("b", &b, "abc"))
+		})
+		assert.Equal(t, []byte("abc"), b)
+	})
+
+	t.Run("any destination takes the default as it is", func(t *testing.T) {
+		var v any
+		require.NoError(t, c.GetWithDefault("v", &v, 7))
+		assert.Equal(t, 7, v)
+	})
+}
+
+// TestCache_GetWithDefault_UnusableDefaultIsAnError covers the defaults that
+// cannot become the destination's type without changing their meaning. Each
+// used to panic; none may be converted silently either.
+func TestCache_GetWithDefault_UnusableDefaultIsAnError(t *testing.T) {
+	c := New(&inMemoryStore{data: map[string][]byte{}}, "test", 0)
+
+	t.Run("string into an int", func(t *testing.T) {
+		n := 42
+		var err error
+		require.NotPanics(t, func() { err = c.GetWithDefault("n", &n, "seven") })
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), "string")
+		assert.Contains(t, err.Error(), "int")
+		assert.Equal(t, 42, n, "a rejected default must leave the destination alone")
+	})
+
+	t.Run("integer into a string is not a rune conversion", func(t *testing.T) {
+		var s string
+		var err error
+		require.NotPanics(t, func() { err = c.GetWithDefault("s", &s, 65) })
+		require.Error(t, err)
+		assert.Empty(t, s)
+	})
+
+	t.Run("integer that overflows the destination", func(t *testing.T) {
+		var n int8
+		var err error
+		require.NotPanics(t, func() { err = c.GetWithDefault("n8", &n, 300) })
+		require.Error(t, err)
+		assert.Zero(t, n)
+	})
+
+	t.Run("negative integer into an unsigned destination", func(t *testing.T) {
+		var n uint
+		var err error
+		require.NotPanics(t, func() { err = c.GetWithDefault("u", &n, -1) })
+		require.Error(t, err)
+		assert.Zero(t, n)
+	})
+
+	t.Run("fractional float into an integer", func(t *testing.T) {
+		var n int
+		var err error
+		require.NotPanics(t, func() { err = c.GetWithDefault("fr", &n, 1.5) })
+		require.Error(t, err)
+		assert.Zero(t, n)
+	})
+}
+
+// TestCache_GetWithDefault_NilDefault: a nil default used to panic inside
+// reflect.Value.Set. It now stands for the destination's zero value.
+func TestCache_GetWithDefault_NilDefault(t *testing.T) {
+	c := New(&inMemoryStore{data: map[string][]byte{}}, "test", 0)
+
+	t.Run("value destination", func(t *testing.T) {
+		n := 42
+		require.NotPanics(t, func() {
+			require.NoError(t, c.GetWithDefault("n", &n, nil))
+		})
+		assert.Zero(t, n)
+	})
+
+	t.Run("pointer destination", func(t *testing.T) {
+		v := 1
+		p := &v
+		require.NotPanics(t, func() {
+			require.NoError(t, c.GetWithDefault("p", &p, nil))
+		})
+		assert.Nil(t, p)
+	})
+}
+
 func TestCache_Set(t *testing.T) {
 	t.Run("successful set", func(t *testing.T) {
 		store := &MockCacheStore{}

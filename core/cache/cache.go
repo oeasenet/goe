@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"reflect"
 	"sync"
 	"time"
@@ -73,7 +74,16 @@ func (c *cache) Get(key string, value any) error {
 	return json.Unmarshal(data, value)
 }
 
-// GetWithDefault retrieves a value from cache or sets a default if not found
+// GetWithDefault retrieves a value from cache or sets a default if not found.
+//
+// The default does not have to be of the destination's exact type: a value
+// that Go would convert without changing its meaning is converted, so an
+// untyped constant works for any numeric destination (GetWithDefault(key,
+// &i64, 0)). A default that cannot become the destination's type, or that
+// would lose information on the way — a number that overflows it, a fraction
+// into an integer, an integer into a string — is reported as an error and the
+// destination is left untouched. A nil default stands for the destination's
+// zero value.
 func (c *cache) GetWithDefault(key string, value any, defaultValue any) error {
 	// Validate that value is a pointer
 	rv := reflect.ValueOf(value)
@@ -90,12 +100,96 @@ func (c *cache) GetWithDefault(key string, value any, defaultValue any) error {
 	}
 	if data == nil {
 		// Cache miss - use the default value
-		rdv := reflect.ValueOf(defaultValue)
-		rv.Elem().Set(rdv)
-		return nil
+		return assignDefault(rv.Elem(), defaultValue)
 	}
 
 	return json.Unmarshal(data, value)
+}
+
+// assignDefault stores defaultValue in dst, converting it when its type is
+// not the destination's. reflect.Value.Set panics on a type mismatch and on
+// the zero Value a nil interface produces, so both are handled here.
+func assignDefault(dst reflect.Value, defaultValue any) error {
+	if defaultValue == nil {
+		dst.SetZero()
+		return nil
+	}
+
+	src := reflect.ValueOf(defaultValue)
+	if src.Type().AssignableTo(dst.Type()) {
+		dst.Set(src)
+		return nil
+	}
+
+	if !src.CanConvert(dst.Type()) || !convertsFaithfully(src, dst.Type()) {
+		return fmt.Errorf("default value %v of type %s cannot be used for a destination of type %s",
+			defaultValue, src.Type(), dst.Type())
+	}
+
+	dst.Set(src.Convert(dst.Type()))
+	return nil
+}
+
+// convertsFaithfully reports whether converting src to dst keeps the value's
+// meaning. Go's conversion rules allow three that do not: an integer becomes
+// the string holding that code point, an out-of-range number wraps around,
+// and a float loses its fraction on the way to an integer.
+func convertsFaithfully(src reflect.Value, dst reflect.Type) bool {
+	const (
+		signed = iota + 1
+		unsigned
+		float
+	)
+	class := func(k reflect.Kind) int {
+		switch k {
+		case reflect.Int, reflect.Int8, reflect.Int16, reflect.Int32, reflect.Int64:
+			return signed
+		case reflect.Uint, reflect.Uint8, reflect.Uint16, reflect.Uint32, reflect.Uint64, reflect.Uintptr:
+			return unsigned
+		case reflect.Float32, reflect.Float64:
+			return float
+		}
+		return 0
+	}
+
+	from, to := class(src.Kind()), class(dst.Kind())
+	if from == 0 {
+		return true
+	}
+	if dst.Kind() == reflect.String {
+		return false
+	}
+
+	switch to {
+	case signed:
+		switch from {
+		case signed:
+			return !dst.OverflowInt(src.Int())
+		case unsigned:
+			return src.Uint() <= math.MaxInt64 && !dst.OverflowInt(int64(src.Uint()))
+		default:
+			f := src.Float()
+			// The bounds are exact in float64: -2^63 and 2^63.
+			return f == math.Trunc(f) && f >= math.MinInt64 && f < math.MaxInt64 &&
+				!dst.OverflowInt(int64(f))
+		}
+	case unsigned:
+		switch from {
+		case signed:
+			return src.Int() >= 0 && !dst.OverflowUint(uint64(src.Int()))
+		case unsigned:
+			return !dst.OverflowUint(src.Uint())
+		default:
+			f := src.Float()
+			return f == math.Trunc(f) && f >= 0 && f < math.MaxUint64 &&
+				!dst.OverflowUint(uint64(f))
+		}
+	case float:
+		if from == float {
+			return !dst.OverflowFloat(src.Float())
+		}
+	}
+	return true
 }
 
 // Set stores a value in cache with TTL. A ttl of 0 uses the configured
