@@ -12,8 +12,11 @@ type Cache interface {
 
 	// GetWithDefault retrieves a value from cache or sets a default if not found
 	// The value parameter must be a pointer to the type you want to retrieve
-	// If the key doesn't exist, the default value is assigned to the pointer
-	// Returns an error only if value is not a pointer or if unmarshaling fails
+	// If the key doesn't exist, the default value is assigned to the pointer,
+	// converted to its type where that keeps the value (an untyped 0 for an
+	// int64); a nil default leaves the zero value
+	// Returns an error if value is not a pointer, if unmarshaling fails, or if
+	// the default cannot be used for the pointer's type
 	GetWithDefault(key string, value any, defaultValue any) error
 
 	// Set stores a value in cache with TTL
@@ -27,7 +30,9 @@ type Cache interface {
 	// Forget removes a value from cache
 	Forget(key string) error
 
-	// Flush removes all values from cache
+	// Flush removes all values from cache. On the redis driver with a key
+	// prefix it removes this cache's keys only; without a prefix it empties
+	// the Redis database, whatever else that holds
 	Flush() error
 
 	// Has checks if a key exists in cache
