@@ -311,3 +311,34 @@ func Benchmark_CacheControl_CustomRules(b *testing.B) {
 		}
 	}
 }
+
+// Rules classify the path. The query string must not take part: a cache-busting
+// parameter would hide an asset from its rule, and a query that merely ends in
+// an asset name would make a dynamic page publicly cacheable.
+func Test_CacheControl_QueryStringIsNotMatched(t *testing.T) {
+	t.Parallel()
+
+	app := fiber.New()
+	app.Use(New())
+	app.Get("/*", func(c fiber.Ctx) error {
+		return c.SendString("ok")
+	})
+
+	tests := []struct {
+		url        string
+		expectedCC string
+	}{
+		{"/assets/main.js?v=abc123", "public, max-age=3600"},
+		{"/index.html?utm_source=mail", "no-cache, max-age=0, s-maxage=0, must-revalidate"},
+		{"/account?return=/logo.png", "no-cache, max-age=0, s-maxage=0, must-revalidate"},
+		{"/account?next=/api/users", "no-cache, max-age=0, s-maxage=0, must-revalidate"},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.url, func(t *testing.T) {
+			resp, err := app.Test(httptest.NewRequest(fiber.MethodGet, tt.url, nil))
+			require.NoError(t, err)
+			require.Equal(t, tt.expectedCC, resp.Header.Get(fiber.HeaderCacheControl))
+		})
+	}
+}

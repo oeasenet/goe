@@ -31,7 +31,8 @@ type Config struct {
 
 // CacheRule represents a single caching rule with a regex pattern and corresponding cache control value
 type CacheRule struct {
-	// Pattern is the regex pattern to match against the URL
+	// Pattern is the regex pattern to match against the request path, without
+	// the query string
 	Pattern *regexp.Regexp
 
 	// CacheControl is the Cache-Control header value to set when the pattern matches

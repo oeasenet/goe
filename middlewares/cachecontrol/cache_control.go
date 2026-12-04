@@ -4,8 +4,9 @@ import "github.com/gofiber/fiber/v3"
 
 // New creates a new CDN cache control middleware handler.
 //
-// This middleware sets Cache-Control headers based on URL patterns,
-// optimized for CDN usage (e.g., Fastly, CloudFront, Cloudflare).
+// This middleware sets Cache-Control headers based on patterns matched against
+// the request path (the query string takes no part), optimized for CDN usage
+// (e.g., Fastly, CloudFront, Cloudflare).
 //
 // Usage example:
 //
@@ -33,12 +34,15 @@ func New(config ...Config) fiber.Handler {
 			return c.Next()
 		}
 
-		// Get the full URL
-		fullURL := c.OriginalURL()
+		// Rules classify the path alone. With the query string included, a
+		// cache-busting parameter (/app.js?v=3) hid an asset from its rule,
+		// and a query ending in an asset name (/account?next=/logo.png) made
+		// a dynamic page publicly cacheable.
+		path := c.Path()
 
 		// Apply caching rules based on regex matching
 		for _, rule := range cfg.Rules {
-			if rule.Pattern.MatchString(fullURL) {
+			if rule.Pattern.MatchString(path) {
 				c.Set(cfg.CacheControlHeader, rule.CacheControl)
 				if rule.ContentType != "" {
 					c.Set(fiber.HeaderContentType, rule.ContentType)
