@@ -5,7 +5,7 @@
 //
 //	LOG_LEVEL=info                  # debug | info | warn | error (default info)
 //	LOG_FORMAT=text                 # text (default) | json; json emits machine-readable lines
-//	LOG_OUTPUT=console              # console (default) and/or file
+//	LOG_OUTPUT=console              # console (default) and/or file (app.log; the console when it cannot be opened)
 //	LOG_CALLER=true                 # annotate lines with file:line
 //	LOG_STACKTRACE=false            # attach stacktraces at error level
 //	LOG_MODULE_LEVELS=job:debug     # per-module level overrides

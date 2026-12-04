@@ -16,6 +16,9 @@ import (
 	"go.uber.org/zap/zapcore"
 )
 
+// logFileName is the file LOG_OUTPUT=file writes to, in the working directory.
+const logFileName = "app.log"
+
 // zapLogger implements the Logger interface using zap
 type zapLogger struct {
 	logger *zap.Logger
@@ -116,6 +119,17 @@ func buildLogger(config contract.LoggerConfig, moduleOverrides map[string]zapcor
 	if !toStdout && !toStderr && !toFile {
 		toStdout = true
 	}
+	// A log file that cannot be opened (a read-only working directory, say)
+	// is handled like an unknown output: the console instead, and a warning.
+	var file *os.File
+	var fileErr error
+	if toFile {
+		file, fileErr = os.OpenFile(logFileName, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0666)
+		if fileErr != nil {
+			toFile = false
+			toStdout = true
+		}
+	}
 	var cores []zapcore.Core
 	if toStdout {
 		cores = append(cores, zapcore.NewCore(encoder, zapcore.AddSync(os.Stdout), zapcore.DebugLevel))
@@ -124,7 +138,6 @@ func buildLogger(config contract.LoggerConfig, moduleOverrides map[string]zapcor
 		cores = append(cores, zapcore.NewCore(encoder, zapcore.AddSync(os.Stderr), zapcore.DebugLevel))
 	}
 	if toFile {
-		file, _ := os.OpenFile("app.log", os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0666)
 		cores = append(cores, zapcore.NewCore(encoder, zapcore.AddSync(file), zapcore.DebugLevel))
 	}
 
@@ -151,6 +164,10 @@ func buildLogger(config contract.LoggerConfig, moduleOverrides map[string]zapcor
 	for _, output := range unknown {
 		created.With("module", "log").Warn("LOG_OUTPUT value is not recognised; logging to console",
 			"value", output, "accepted", "console, stdout, stderr, file")
+	}
+	if fileErr != nil {
+		created.With("module", "log").Warn("LOG_OUTPUT file cannot be opened; logging to console",
+			"file", logFileName, "error", fileErr.Error())
 	}
 	return created
 }
