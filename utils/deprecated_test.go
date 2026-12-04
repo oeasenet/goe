@@ -6,6 +6,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"testing"
@@ -1158,26 +1159,20 @@ func TestFilePathToIOReader_Directory(t *testing.T) {
 }
 
 func TestFilePathToIOReader_PermissionDenied(t *testing.T) {
-	// Skip this test on Windows as permission handling is different
-	if os.Getenv("OS") == "Windows_NT" {
-		t.Skip("Skipping permission test on Windows")
+	// Windows has no read bit to clear, and root reads a file whatever its
+	// mode says — the case when the suite runs in a container.
+	if runtime.GOOS == "windows" {
+		t.Skip("file modes do not restrict reading on Windows")
+	}
+	if os.Geteuid() == 0 {
+		t.Skip("root reads files regardless of their mode")
 	}
 
-	// Create a temporary file with no read permissions
-	tmpDir, err := os.MkdirTemp("", "file-io-test-*")
-	require.NoError(t, err)
-	defer func() { _ = os.RemoveAll(tmpDir) }()
-
-	testFile := filepath.Join(tmpDir, "no-read.txt")
-	err = os.WriteFile(testFile, []byte("test content"), 0644)
-	require.NoError(t, err)
-
-	// Remove read permissions
-	err = os.Chmod(testFile, 0000)
-	require.NoError(t, err)
-
-	// Restore permissions after test for cleanup
-	defer func() { _ = os.Chmod(testFile, 0644) }()
+	// Removed with the directory even though it is unreadable: deleting a
+	// file needs write permission on the directory, not on the file.
+	testFile := filepath.Join(t.TempDir(), "no-read.txt")
+	require.NoError(t, os.WriteFile(testFile, []byte("test content"), 0o644))
+	require.NoError(t, os.Chmod(testFile, 0o000))
 
 	reader, err := FilePathToIOReader(testFile)
 	assert.Error(t, err)
