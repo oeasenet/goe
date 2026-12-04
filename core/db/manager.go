@@ -98,6 +98,17 @@ func (dbm *DatabaseModule) connect(name string) (*gorm.DB, error) {
 	if err != nil {
 		dbm.logger.Error("Failed to get underlying sql.DB for connection pool setup", "connection", name, "error", err)
 		// Not returning error here, as the connection itself was successful. Log and proceed.
+	} else if isSQLiteDriver(driver) && isPrivateSQLiteMemory(dsn) {
+		// An in-memory SQLite database belongs to the connection that opened
+		// it. A second pooled connection would see an empty database of its
+		// own, and a connection closed for its age or idle time would take
+		// the data with it. So: one connection, kept for as long as the pool
+		// lives. The pool settings do not apply.
+		sqlDB.SetMaxOpenConns(1)
+		sqlDB.SetMaxIdleConns(1)
+		sqlDB.SetConnMaxLifetime(0)
+		sqlDB.SetConnMaxIdleTime(0)
+		dbm.logger.Debug("In-memory SQLite database: using a single connection that is never recycled", "connection", name)
 	} else {
 		maxIdleConns := dbm.config.GetInt(configPrefix + "MAX_IDLE_CONNS")
 		if maxIdleConns > 0 {
@@ -130,6 +141,28 @@ func (dbm *DatabaseModule) connect(name string) (*gorm.DB, error) {
 
 	dbm.logger.Info("Database connected", "connection", name, "driver", driver)
 	return db, nil
+}
+
+// isSQLiteDriver reports whether driver names SQLite.
+func isSQLiteDriver(driver string) bool {
+	driver = strings.ToLower(driver)
+	return driver == "sqlite" || driver == "sqlite3"
+}
+
+// isPrivateSQLiteMemory reports whether a SQLite DSN opens an in-memory
+// database that exists once per connection: ":memory:", "file::memory:" or a
+// file: URI with mode=memory. With cache=shared in a file: URI all connections
+// of the process share one in-memory database, which a pool can use.
+func isPrivateSQLiteMemory(dsn string) bool {
+	name, query, _ := strings.Cut(dsn, "?")
+	if !strings.HasPrefix(name, "file:") {
+		// Not a URI: SQLite reads no parameters from it.
+		return name == ":memory:"
+	}
+
+	params, _ := url.ParseQuery(query)
+	inMemory := name == "file::memory:" || params.Get("mode") == "memory"
+	return inMemory && params.Get("cache") != "shared"
 }
 
 // buildDSN constructs the DSN string based on the driver and configuration.
