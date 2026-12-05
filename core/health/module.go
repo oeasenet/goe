@@ -36,6 +36,12 @@ func NewModule(cfg contract.Config, logger contract.Logger, opts ...Option) *Mod
 		config:  config,
 		logger:  logger.With("module", "health"),
 	}
+	// Retired: it never had an effect, and an environment switch that removes
+	// the probes a platform restarts on would only take services down.
+	if cfg.Has("HEALTH_ENABLED") {
+		module.logger.Warn("Configuration key has no effect and is ignored",
+			"key", "HEALTH_ENABLED", "use", "goe.Options.WithHealth")
+	}
 	for _, opt := range opts {
 		opt(module)
 	}

@@ -16,7 +16,10 @@ func NewConfig(cfg contract.Config) *Config {
 	return &Config{config: cfg}
 }
 
-// Enabled returns whether health checks are enabled
+// Enabled returns what HEALTH_ENABLED holds.
+//
+// Deprecated: HEALTH_ENABLED has no effect: goe.Options.WithHealth decides
+// whether the health endpoints exist.
 func (c *Config) Enabled() bool {
 	if c.config.Has("HEALTH_ENABLED") {
 		return c.config.GetBool("HEALTH_ENABLED")

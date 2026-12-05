@@ -49,6 +49,11 @@ func NewModule(cfg contract.Config, logger contract.Logger, opts ...Option) *Mod
 	}
 
 	logger = logger.With("module", "metrics")
+	// Retired: it never had an effect.
+	if cfg.Has("METRICS_ENABLED") {
+		logger.Warn("Configuration key has no effect and is ignored",
+			"key", "METRICS_ENABLED", "use", "goe.Options.WithMetrics")
+	}
 	return &Module{
 		manager:  newManager(config, logger, registry),
 		config:   config,

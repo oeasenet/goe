@@ -61,7 +61,8 @@ type Histogram interface {
 
 // MetricsConfig defines configuration for the metrics module
 type MetricsConfig struct {
-	// Enabled determines if metrics collection is active
+	// Deprecated: Enabled has no effect: goe.Options.WithMetrics decides
+	// whether metrics are collected.
 	Enabled bool
 	// Path is the path for the metrics endpoint (default: /metrics)
 	Path string

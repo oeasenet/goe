@@ -200,3 +200,19 @@ func TestStreamMetrics_TracksActiveStreamsAndDurations(t *testing.T) {
 		`goe_http_stream_duration_seconds_count{outcome="completed",route="/events"} 1`),
 		fmt.Sprintf("duration histogram missing:\n%s", body))
 }
+
+// METRICS_ENABLED never had an effect: goe.Options.WithMetrics decides. The
+// key is retired, and setting it logs a warning naming it.
+func TestNewModule_WarnsAboutTheRetiredEnabledKey(t *testing.T) {
+	cfg := newTestConfig()
+	cfg.values["METRICS_ENABLED"] = false
+	logger := &warnRecorder{testLogger: &testLogger{t: t}}
+
+	NewModule(cfg, logger)
+	require.Len(t, logger.warns, 1)
+	assert.Equal(t, "Configuration key has no effect and is ignored", logger.warns[0])
+
+	logger = &warnRecorder{testLogger: &testLogger{t: t}}
+	NewModule(newTestConfig(), logger)
+	assert.Empty(t, logger.warns)
+}

@@ -14,7 +14,10 @@ func NewConfig(cfg contract.Config) *Config {
 	return &Config{config: cfg}
 }
 
-// Enabled returns whether metrics collection is enabled
+// Enabled returns what METRICS_ENABLED holds.
+//
+// Deprecated: METRICS_ENABLED has no effect: goe.Options.WithMetrics decides
+// whether metrics are collected.
 func (c *Config) Enabled() bool {
 	if c.config.Has("METRICS_ENABLED") {
 		return c.config.GetBool("METRICS_ENABLED")

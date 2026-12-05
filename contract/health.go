@@ -84,7 +84,8 @@ type HealthManager interface {
 
 // HealthConfig defines configuration for the health module
 type HealthConfig struct {
-	// Enabled determines if health checks are active
+	// Deprecated: Enabled has no effect: goe.Options.WithHealth decides
+	// whether the health endpoints exist.
 	Enabled bool
 	// Path is the base path for health endpoints (default: /health)
 	Path string

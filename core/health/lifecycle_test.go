@@ -1,13 +1,14 @@
 package health
 
 import (
+	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http/httptest"
+	"sync"
 	"sync/atomic"
 	"testing"
-
-	"context"
 
 	"github.com/gofiber/fiber/v3"
 	"github.com/stretchr/testify/assert"
@@ -98,4 +99,38 @@ func TestLiveness_NoLivenessCheckersIsUp(t *testing.T) {
 	status, report := get(t, app, "/health/live")
 	assert.Equal(t, fiber.StatusOK, status, "readiness checkers do not affect liveness")
 	assert.Equal(t, "up", report.Status)
+}
+
+// warnCounter counts the warnings logged through it.
+type warnCounter struct {
+	testLogger
+	mu    sync.Mutex
+	warns []string
+}
+
+func (l *warnCounter) Warn(msg string, args ...any) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.warns = append(l.warns, msg+" "+fmt.Sprint(args...))
+}
+
+func (l *warnCounter) With(...any) contract.Logger { return l }
+
+// HEALTH_ENABLED never had an effect: goe.Options.WithHealth decides, and an
+// environment switch that removes the probes a platform restarts on would
+// only be a way to take a service down. The key is retired, and setting it
+// logs a warning naming it.
+func TestNewModule_WarnsAboutTheRetiredEnabledKey(t *testing.T) {
+	cfg := newTestConfig()
+	cfg.values["HEALTH_ENABLED"] = false
+	logger := &warnCounter{}
+
+	NewModule(cfg, logger)
+	require.Len(t, logger.warns, 1)
+	assert.Contains(t, logger.warns[0], "Configuration key has no effect and is ignored")
+	assert.Contains(t, logger.warns[0], "HEALTH_ENABLED")
+
+	logger = &warnCounter{}
+	NewModule(newTestConfig(), logger)
+	assert.Empty(t, logger.warns)
 }
