@@ -621,8 +621,9 @@ func lockLostCause(runCtx context.Context, err error) error {
 // or while the caller's context was being cancelled, is recorded as applied
 // rather than failing on the state write and being marked failed.
 func (m *Migrator) runMigration(ctx context.Context, mig *Migration, direction Direction, batch int) error {
-	// Create context with timeout
-	runCtx, cancel := context.WithTimeout(ctx, m.config.Timeout)
+	// Create context with timeout. It also tells the helpers which field
+	// holds a document's schema version.
+	runCtx, cancel := context.WithTimeout(withSchemaVersionField(ctx, m.config.SchemaVersionField), m.config.Timeout)
 	defer cancel()
 
 	migStart := time.Now()
@@ -737,7 +738,8 @@ func (m *Migrator) Refresh(ctx context.Context) (*MigrationResult, error) {
 	}, nil
 }
 
-// SetSchemaVersionOnCollection sets the _goe_sv field on all documents in a collection
+// SetSchemaVersionOnCollection sets the schema-version field
+// (Config.SchemaVersionField) on the documents of a collection that match filter
 func (m *Migrator) SetSchemaVersionOnCollection(ctx context.Context, collection string, version int64, filter bson.M) error {
 	if filter == nil {
 		filter = bson.M{}

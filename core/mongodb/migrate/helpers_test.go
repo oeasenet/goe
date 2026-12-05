@@ -5,6 +5,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
 
@@ -20,4 +21,10 @@ func TestDropIndex_ReturnsAnErrorWhenTheServerCannotBeReached(t *testing.T) {
 
 	err := DropIndex("users", "email_1")(ctx, db)
 	require.Error(t, err)
+}
+
+func TestSchemaVersionField(t *testing.T) {
+	assert.Equal(t, "_goe_sv", schemaVersionField(context.Background()), "outside a migrator")
+	assert.Equal(t, "sv", schemaVersionField(withSchemaVersionField(context.Background(), "sv")))
+	assert.Equal(t, "_goe_sv", schemaVersionField(withSchemaVersionField(context.Background(), "")), "an empty name keeps the default")
 }

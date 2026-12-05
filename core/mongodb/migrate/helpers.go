@@ -61,7 +61,8 @@ func PartialFilter(filter bson.D) IndexOption {
 	}
 }
 
-// NoVersionBump prevents automatic _goe_sv update for schema-changing operations
+// NoVersionBump prevents the automatic schema-version update for
+// schema-changing operations
 func NoVersionBump() IndexOption {
 	return func(c *indexConfig) {
 		c.noVersionBump = true
@@ -269,7 +270,7 @@ func RemoveValidation(collection string) MigrationFunc {
 	}
 }
 
-// --- Field Operations (with automatic _goe_sv update) ---
+// --- Field Operations (with automatic schema-version update) ---
 
 // fieldOperationConfig holds configuration for field operations
 type fieldOperationConfig struct {
@@ -287,7 +288,8 @@ func WithFilter(filter bson.M) FieldOption {
 }
 
 // AddField returns a MigrationFunc that adds a field with a default value
-// By default, this also sets _goe_sv to track the document's schema version
+// With WithSchemaVersion it also sets the schema-version field to track the
+// document's schema version
 func AddField(collection, field string, defaultValue any, opts ...IndexOption) MigrationFunc {
 	return func(ctx context.Context, db *mongo.Database) error {
 		cfg := buildIndexConfig(opts)
@@ -297,7 +299,7 @@ func AddField(collection, field string, defaultValue any, opts ...IndexOption) M
 
 		// Add schema version update unless explicitly disabled
 		if !cfg.noVersionBump && cfg.schemaVersion > 0 {
-			update["$set"].(bson.M)["_goe_sv"] = cfg.schemaVersion
+			update["$set"].(bson.M)[schemaVersionField(ctx)] = cfg.schemaVersion
 		}
 
 		_, err := db.Collection(collection).UpdateMany(ctx, filter, update)
@@ -320,7 +322,7 @@ func RemoveField(collection, field string, opts ...IndexOption) MigrationFunc {
 
 		// Add schema version update unless explicitly disabled
 		if !cfg.noVersionBump && cfg.schemaVersion > 0 {
-			update["$set"] = bson.M{"_goe_sv": cfg.schemaVersion}
+			update["$set"] = bson.M{schemaVersionField(ctx): cfg.schemaVersion}
 		}
 
 		_, err := db.Collection(collection).UpdateMany(ctx, filter, update)
@@ -338,7 +340,7 @@ func RenameField(collection, oldName, newName string, opts ...IndexOption) Migra
 
 		// Add schema version update unless explicitly disabled
 		if !cfg.noVersionBump && cfg.schemaVersion > 0 {
-			update["$set"] = bson.M{"_goe_sv": cfg.schemaVersion}
+			update["$set"] = bson.M{schemaVersionField(ctx): cfg.schemaVersion}
 		}
 
 		_, err := db.Collection(collection).UpdateMany(ctx, filter, update)
@@ -372,7 +374,7 @@ func ConvertFieldType(collection, field string, transformer func(any) any, opts 
 
 			update := bson.M{"$set": bson.M{field: newValue}}
 			if !cfg.noVersionBump && cfg.schemaVersion > 0 {
-				update["$set"].(bson.M)["_goe_sv"] = cfg.schemaVersion
+				update["$set"].(bson.M)[schemaVersionField(ctx)] = cfg.schemaVersion
 			}
 
 			_, err := coll.UpdateOne(ctx, bson.M{"_id": doc["_id"]}, update)
@@ -387,13 +389,38 @@ func ConvertFieldType(collection, field string, transformer func(any) any, opts 
 
 // --- Schema Versioning Operations ---
 
-// SetSchemaVersion returns a MigrationFunc that sets _goe_sv on matching documents
+// defaultSchemaVersionField is the field the schema-version helpers use
+// unless MONGODB_MIGRATE_SCHEMA_VERSION_FIELD names another.
+const defaultSchemaVersionField = "_goe_sv"
+
+// schemaVersionFieldKey is the context key under which a Migrator hands the
+// configured schema-version field to the helpers it runs.
+type schemaVersionFieldKey struct{}
+
+// withSchemaVersionField returns ctx carrying the schema-version field name.
+func withSchemaVersionField(ctx context.Context, field string) context.Context {
+	return context.WithValue(ctx, schemaVersionFieldKey{}, field)
+}
+
+// schemaVersionField returns the schema-version field for a helper running
+// under ctx: the one the Migrator was configured with, or _goe_sv when the
+// helper runs outside a Migrator.
+func schemaVersionField(ctx context.Context) string {
+	if field, ok := ctx.Value(schemaVersionFieldKey{}).(string); ok && field != "" {
+		return field
+	}
+	return defaultSchemaVersionField
+}
+
+// SetSchemaVersion returns a MigrationFunc that sets the schema-version field
+// (_goe_sv unless MONGODB_MIGRATE_SCHEMA_VERSION_FIELD names another) on
+// matching documents
 func SetSchemaVersion(collection string, version int64, filter bson.M) MigrationFunc {
 	return func(ctx context.Context, db *mongo.Database) error {
 		if filter == nil {
 			filter = bson.M{}
 		}
-		update := bson.M{"$set": bson.M{"_goe_sv": version}}
+		update := bson.M{"$set": bson.M{schemaVersionField(ctx): version}}
 		_, err := db.Collection(collection).UpdateMany(ctx, filter, update)
 		return err
 	}
@@ -405,7 +432,7 @@ func BumpSchemaVersion(collection string, fromVersion, toVersion int64, transfor
 		coll := db.Collection(collection)
 
 		// Find documents at the old schema version
-		filter := bson.M{"_goe_sv": fromVersion}
+		filter := bson.M{schemaVersionField(ctx): fromVersion}
 		cursor, err := coll.Find(ctx, filter)
 		if err != nil {
 			return err
@@ -421,7 +448,7 @@ func BumpSchemaVersion(collection string, fromVersion, toVersion int64, transfor
 
 			// Apply transformation
 			transformed := transformer(doc)
-			transformed["_goe_sv"] = toVersion
+			transformed[schemaVersionField(ctx)] = toVersion
 
 			// Replace the document
 			_, err := coll.ReplaceOne(ctx, bson.M{"_id": doc["_id"]}, transformed)

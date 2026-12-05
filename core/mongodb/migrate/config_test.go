@@ -1,11 +1,14 @@
 package migrate
 
 import (
+	"fmt"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.oease.dev/goe/v2/contract"
 )
 
 func TestConfigValidate_HeartbeatMustBeShorterThanLockTimeout(t *testing.T) {
@@ -56,4 +59,35 @@ func TestNewModule_RejectsLockTimeoutNotAboveTheHeartbeat(t *testing.T) {
 	_, err := NewModule(cfg, &nopLogger{}, &nilMongoDB{})
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "invalid migration configuration")
+}
+
+// warnRecorder is a logger that keeps what is logged at Warn.
+type warnRecorder struct {
+	nopLogger
+	warns []string
+}
+
+func (l *warnRecorder) Warn(msg string, args ...any) {
+	l.warns = append(l.warns, strings.TrimSpace(msg+" "+fmt.Sprint(args...)))
+}
+
+func (l *warnRecorder) With(...any) contract.Logger { return l }
+
+// MONGODB_MIGRATE_VERSION_SCHEME never had an effect and is retired: setting it
+// logs a warning naming it.
+func TestNewModule_WarnsAboutTheRetiredVersionScheme(t *testing.T) {
+	cfg := newMockConfig()
+	cfg.values["MONGODB_MIGRATE_VERSION_SCHEME"] = "timestamp"
+	logger := &warnRecorder{}
+
+	_, err := NewModule(cfg, logger, &nilMongoDB{})
+	require.NoError(t, err)
+	require.Len(t, logger.warns, 1)
+	assert.Contains(t, logger.warns[0], "Configuration key has no effect and is ignored")
+	assert.Contains(t, logger.warns[0], "MONGODB_MIGRATE_VERSION_SCHEME")
+
+	logger = &warnRecorder{}
+	_, err = NewModule(newMockConfig(), logger, &nilMongoDB{})
+	require.NoError(t, err)
+	assert.Empty(t, logger.warns)
 }

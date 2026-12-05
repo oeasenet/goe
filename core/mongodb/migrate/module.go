@@ -39,12 +39,23 @@ func NewModule(config contract.Config, logger contract.Logger, mongodb contract.
 		return nil, fmt.Errorf("invalid migration configuration: %w", err)
 	}
 
+	logger = logger.With("module", "mongo-migrate")
+	warnRetiredKeys(config, logger)
+
 	return &Module{
-		logger:  logger.With("module", "mongo-migrate"),
+		logger:  logger,
 		config:  config,
 		mongodb: mongodb,
 		cfg:     cfg,
 	}, nil
+}
+
+// warnRetiredKeys logs a warning for each configuration key that is set but
+// was retired because it never had an effect.
+func warnRetiredKeys(config contract.Config, logger contract.Logger) {
+	if config.Has("MONGODB_MIGRATE_VERSION_SCHEME") {
+		logger.Warn("Configuration key has no effect and is ignored", "key", "MONGODB_MIGRATE_VERSION_SCHEME")
+	}
 }
 
 // Name returns the module name
@@ -171,6 +182,7 @@ func (m *Module) Config() *Config {
 // NewModuleWithDB creates a migration module with a specific database
 func NewModuleWithDB(config contract.Config, logger contract.Logger, db *mongo.Database) (*Module, error) {
 	logger = logger.With("module", "mongo-migrate")
+	warnRetiredKeys(config, logger)
 	cfg := LoadConfig(config)
 
 	if err := cfg.Validate(); err != nil {

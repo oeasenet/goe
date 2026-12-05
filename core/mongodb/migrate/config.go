@@ -47,14 +47,16 @@ type Config struct {
 	// Env: MONGODB_MIGRATE_AUTO (default: false)
 	AutoMigrate bool
 
-	// VersionScheme determines how migration versions are interpreted.
-	// "sequential" - versions are sequential integers: 1, 2, 3... (default)
-	// "timestamp" - versions are Unix timestamps for ordering
-	// Env: MONGODB_MIGRATE_VERSION_SCHEME (default: sequential)
+	// VersionScheme is accepted and has no effect.
+	//
+	// Deprecated: versions are ordered as numbers whatever the scheme, so
+	// sequential numbers and Unix timestamps both work without it.
 	VersionScheme string
 
 	// SchemaVersionField is the field name for document-level schema versioning.
-	// This field is automatically updated by schema-changing helpers like AddField.
+	// The schema-version helpers (SetSchemaVersion, BumpSchemaVersion, and
+	// AddField and friends with WithSchemaVersion) write and read it when the
+	// Migrator runs them.
 	// Env: MONGODB_MIGRATE_SCHEMA_VERSION_FIELD (default: _goe_sv)
 	SchemaVersionField string
 

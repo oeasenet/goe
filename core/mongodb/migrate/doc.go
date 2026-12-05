@@ -77,7 +77,6 @@
 //	MONGODB_MIGRATE_USE_TRANSACTIONS=true        # Use transactions if replica set available (default: true)
 //	MONGODB_MIGRATE_VERIFY_CHECKSUMS=true        # Verify checksums on startup (default: true)
 //	MONGODB_MIGRATE_AUTO=false                   # Auto-run pending migrations on app start (default: false)
-//	MONGODB_MIGRATE_VERSION_SCHEME=sequential    # Version scheme: sequential or timestamp (default: sequential)
 //	MONGODB_MIGRATE_SCHEMA_VERSION_FIELD=_goe_sv # Document schema version field name (default: _goe_sv)
 //	MONGODB_MIGRATE_DRY_RUN=false                # Enable dry-run mode by default (default: false)
 //
@@ -131,7 +130,8 @@
 //
 // # Document-Level Schema Versioning
 //
-// The package supports document-level schema versioning through the _goe_sv field.
+// The package supports document-level schema versioning through the _goe_sv
+// field, or the field MONGODB_MIGRATE_SCHEMA_VERSION_FIELD names.
 // This enables lazy migrations (transform on read if _goe_sv < currentVersion).
 //
 // When using schema-changing helpers like AddField, RemoveField, or RenameField,

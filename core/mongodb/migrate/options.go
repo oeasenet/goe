@@ -122,9 +122,10 @@ func WithAutoMigrate(enabled bool) Option {
 	return func(s *settings) error { s.cfg.AutoMigrate = enabled; return nil }
 }
 
-// WithVersionScheme sets how migration versions are interpreted:
-// "sequential" (1, 2, 3...) or "timestamp" (Unix timestamps). Replaces
-// MONGODB_MIGRATE_VERSION_SCHEME.
+// WithVersionScheme validates its argument and has no other effect.
+//
+// Deprecated: versions are ordered as numbers whatever the scheme, so
+// sequential numbers and Unix timestamps both work without it.
 func WithVersionScheme(scheme string) Option {
 	return func(s *settings) error {
 		if scheme != "sequential" && scheme != "timestamp" {

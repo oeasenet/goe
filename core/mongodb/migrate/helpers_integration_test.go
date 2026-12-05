@@ -84,3 +84,45 @@ func TestIntegration_HelperDropIndex(t *testing.T) {
 		assert.Contains(t, indexNames(t, "drop_index"), "_id_")
 	})
 }
+
+// MONGODB_MIGRATE_SCHEMA_VERSION_FIELD names the field the schema-version
+// helpers write and read, for documents that already keep their version under
+// a name of their own.
+func TestIntegration_HelpersUseTheConfiguredSchemaVersionField(t *testing.T) {
+	migrator := newTestMigrator(t, func(cfg *Config) { cfg.SchemaVersionField = "sv" })
+	ctx := context.Background()
+
+	_, err := testDB.Collection("people").InsertMany(ctx, []any{
+		bson.M{"_id": 1, "name": "ada"},
+		bson.M{"_id": 2, "name": "alan"},
+	})
+	require.NoError(t, err)
+
+	MustRegister(
+		New(1, "version_everything").Up(SetSchemaVersion("people", 1, nil)),
+		New(2, "add_active").Up(AddField("people", "active", true, WithSchemaVersion(2))),
+		New(3, "rename").Up(BumpSchemaVersion("people", 2, 3, func(doc bson.M) bson.M {
+			doc["display"] = doc["name"]
+			return doc
+		})),
+	)
+	_, err = migrator.Up(ctx)
+	require.NoError(t, err)
+
+	cursor, err := testDB.Collection("people").Find(ctx, bson.M{})
+	require.NoError(t, err)
+	var docs []bson.M
+	require.NoError(t, cursor.All(ctx, &docs))
+	require.Len(t, docs, 2)
+	for _, doc := range docs {
+		assert.EqualValues(t, 3, doc["sv"], "document %v", doc["_id"])
+		assert.NotContains(t, doc, "_goe_sv", "document %v", doc["_id"])
+		assert.Equal(t, doc["name"], doc["display"])
+	}
+
+	// A helper run outside a migrator writes the default field.
+	require.NoError(t, SetSchemaVersion("people", 9, nil)(ctx, testDB))
+	var doc bson.M
+	require.NoError(t, testDB.Collection("people").FindOne(ctx, bson.M{"_id": 1}).Decode(&doc))
+	assert.EqualValues(t, 9, doc["_goe_sv"])
+}
