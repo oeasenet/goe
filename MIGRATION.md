@@ -5,7 +5,7 @@ your application does. Releases with neither are not listed here.
 
 ---
 
-## v2.9.0 (unreleased)
+## v2.9.0
 
 No public API is removed or changed. Every dependency moves to its latest
 release — Fiber v3.7.0, fasthttp v1.81.0, mongo-driver v2.10.1, pgx v5.13.0,
