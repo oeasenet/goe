@@ -729,8 +729,8 @@ username and password.
 |----------|------|---------|-------------|
 | `JOB_CONCURRENCY` | int | `5` | Number of concurrent workers per queue |
 | `JOB_POLL_INTERVAL` | duration | `1s` | How often to poll for new jobs |
-| `JOB_SHUTDOWN_TIMEOUT` | duration | `30s` | Timeout for graceful shutdown |
-| `JOB_HEARTBEAT_INTERVAL` | duration | `15s` | Not implemented: workers send no heartbeat |
+| `JOB_SHUTDOWN_TIMEOUT` | duration | `30s` | How long running jobs get to finish at shutdown. Then their context is cancelled, and a handler that honours it is retried like any failure; one that runs on is recovered by another instance once its lease expires |
+| `JOB_HEARTBEAT_INTERVAL` | duration | `15s` | How often the leases of running jobs are renewed and abandoned jobs taken back. A job whose lease went three intervals without renewal (its process died) runs again on any instance serving its queue |
 | `JOB_KEY_PREFIX` | string | `goe:job:` | Prefix for all job-related Redis keys |
 
 ### Job Settings

@@ -53,7 +53,15 @@ application does. Read the checklist first.
 8. **Set `CACHE_PREFIX` (or `APP_NAME`) when the cache shares a Redis database
    with jobs or locks.** `Cache.Flush()` on redis now deletes only the keys
    under the prefix. Without any prefix it is still `FLUSHDB`.
-9. **Look for settings that now take effect.** `OTEL_ENABLED=false` and
+9. **Job handlers must be safe to run twice.** A job whose worker died while
+   running it — killed, out of memory, or still busy when
+   `JOB_SHUTDOWN_TIMEOUT` ran out — now runs again on another instance, about
+   three `JOB_HEARTBEAT_INTERVAL`s (45s by default) later. Before, it stayed
+   `running` for ever. On the first start after the upgrade, jobs stuck in
+   `<JOB_KEY_PREFIX>processing:<queue>` from earlier crashes are recovered the
+   same way and run: empty those lists before upgrading if their jobs must not
+   run now.
+10. **Look for settings that now take effect.** `OTEL_ENABLED=false` and
    `OTEL_SDK_DISABLED=true` now turn tracing off, `OTEL_EXPORTER_OTLP_PROTOCOL=http/protobuf`
    now exports over HTTP (to `localhost:4318` without an endpoint), and
    `MONGODB_MIGRATE_SCHEMA_VERSION_FIELD` now applies to the schema-version
@@ -76,9 +84,9 @@ application does. Read the checklist first.
 | Tracing: spans are named `METHOD /route/:template` (the method alone when no route matched) and carry `http.route`; `http.response.status_code` is the real status; a 5xx sets span status Error and `error.type`; `url.scheme` is `http`/`https` (it held `HTTP/1.1`) | Checklist 6 |
 | `OTEL_RESOURCE_ATTRIBUTES` reaches the resource (it was parsed and dropped); `OTEL_PROPAGATORS` tolerates spaces and warns about unsupported names; `OTEL_TRACES_SAMPLER_ARG=0` samples nothing (it sampled 10%) | Check these three keys if they are set: they now do what they say |
 | `OTEL_EXPORTER_OTLP_ENDPOINT` accepts a URL (`http://collector:4317`), whose scheme decides TLS: `https://` is always TLS even though `OTEL_EXPORTER_OTLP_INSECURE` defaults to true. A URL never connected before | None for `host:port` endpoints |
-| `OTEL_ENABLED=false` (or `OTEL_SDK_DISABLED=true`) turns tracing off: no exporter, no middleware, no recorded span, globals untouched; `goe.OTel()` hands out no-op tracers. Both keys were ignored | Checklist 9 |
-| `OTEL_EXPORTER_OTLP_PROTOCOL=http/protobuf` (or `http`) exports over OTLP/HTTP, posting to the endpoint's path plus `/v1/traces`; without an endpoint, to `localhost:4318`. It exported over gRPC. Other values, `http/json` included, warn and export over gRPC | Checklist 9 |
-| `MONGODB_MIGRATE_SCHEMA_VERSION_FIELD` applies to `SetSchemaVersion`, `BumpSchemaVersion` and the field helpers with `WithSchemaVersion` when the migrator runs them; they wrote `_goe_sv` whatever it said | Checklist 9. Documents already versioned under `_goe_sv` by those helpers need moving to the configured field |
+| `OTEL_ENABLED=false` (or `OTEL_SDK_DISABLED=true`) turns tracing off: no exporter, no middleware, no recorded span, globals untouched; `goe.OTel()` hands out no-op tracers. Both keys were ignored | Checklist 10 |
+| `OTEL_EXPORTER_OTLP_PROTOCOL=http/protobuf` (or `http`) exports over OTLP/HTTP, posting to the endpoint's path plus `/v1/traces`; without an endpoint, to `localhost:4318`. It exported over gRPC. Other values, `http/json` included, warn and export over gRPC | Checklist 10 |
+| `MONGODB_MIGRATE_SCHEMA_VERSION_FIELD` applies to `SetSchemaVersion`, `BumpSchemaVersion` and the field helpers with `WithSchemaVersion` when the migrator runs them; they wrote `_goe_sv` whatever it said | Checklist 10. Documents already versioned under `_goe_sv` by those helpers need moving to the configured field |
 | Health probes answer at `HEALTH_TIMEOUT`: checks still running are reported down (`check timed out`) and the probe is 503, where one stuck check held the probe open indefinitely. The cache check uses a key of its own per run | None |
 | `LOG_OUTPUT=file` with an `app.log` that cannot be opened logs to the console with one warning; every line was lost | None |
 | `Counter`, `Gauge` and `Histogram` no longer panic when the name is already registered with other labels or as another type: one error is logged and the metric returned does nothing | Fix the names the error reports |
@@ -86,6 +94,9 @@ application does. Read the checklist first.
 | Jobs: a cancelled job is not run, and `Cancel` frees its unique key at once | None |
 | Jobs: the scheduler checks on every tick (a single instance checked on every second one) and claims each occurrence atomically. `<prefix>lock:scheduler` is no longer written | None. A schedule shorter than two ticks now runs at its real rate |
 | Jobs: workers serve the queues named in `JOB_QUEUES` / `job.WithQueues` from start, and the queue of every registered schedule. Before, a queue was served only after this process dispatched to it | Declare the queues of instances that only consume |
+| Jobs: a job whose worker died while running it is taken back after three `JOB_HEARTBEAT_INTERVAL`s without a lease renewal and runs again; the interrupted run counts as an attempt, and a job whose worker died during its last attempt fails with `ErrWorkerStopped` and moves to the dead-letter queue. New Redis keys: `<JOB_KEY_PREFIX>inflight:<queue>`, one sorted set of leases per queue | Checklist 9 |
+| Jobs: at shutdown, jobs still running when `JOB_SHUTDOWN_TIMEOUT` runs out have their context cancelled; Stop then waits up to 5s for them. A handler returning `ctx.Err()` is retried like any failure | Make long handlers honour their context |
+| Jobs: a worker releases a job's uniqueness key only while it holds that job's reservation; a plain `DEL` released a later job's key once `UniqueFor` had run out | None |
 | Jobs: during a Redis outage workers back off (500ms doubling to 15s) and log one error and one recovery line; they spun silently | None |
 | Locks: `TryLock` succeeds once a quorum of Redlock instances took the lock; one instance down made it fail every time | None |
 | Locks: `Unlock` releases on a context of its own, so `defer mu.Unlock(ctx)` releases after the request context is done; it reports what it could not release. `Extend` keeps the lock when the backend merely could not be reached | Checklist 5 |
@@ -115,6 +126,8 @@ application does. Read the checklist first.
 - `http.ErrorStatus(err)`: the status the default error handler answers an
   error with, for middleware that runs inside the handler chain.
 - `JOB_QUEUES` / `job.WithQueues`: the queues an instance serves from start.
+- Job crash recovery, driven by `JOB_HEARTBEAT_INTERVAL` (which had no effect
+  before), and `job.ErrWorkerStopped`.
 - `OTEL_ENABLED` / `OTEL_SDK_DISABLED`: switch tracing off per deployment.
 - `OTEL_EXPORTER_OTLP_PROTOCOL=http/protobuf`: OTLP over HTTP.
 - `migrate.ErrIrreversibleMigration`.
@@ -133,6 +146,8 @@ marked `Deprecated`, so code that uses them still compiles.
 | `METRICS_ENABLED` | `goe.Options.WithMetrics` |
 | `HEALTH_ENABLED` | `goe.Options.WithHealth`. An environment switch that removes the probes a platform restarts on was never a good idea |
 | `MONGODB_MIGRATE_VERSION_SCHEME` | Nothing: versions are ordered as numbers, so sequential numbers and Unix timestamps both work |
+| `JOB_MAX_CONCURRENCY` | `JOB_CONCURRENCY`, the workers per served queue |
+| `JOB_METRICS_ENABLED` | Nothing: the job module records no metrics; `Manager.Stats` reports its figures |
 
 `MONGODB_MIGRATE_USE_TRANSACTIONS` governs `Migrator.RunInTransaction` only:
 migrations are not wrapped in a transaction by themselves.
