@@ -667,8 +667,7 @@ hand-built `Migrator` as before.
 | `MONGODB_MIGRATE_USE_TRANSACTIONS` | bool | `true` | Whether `Migrator.RunInTransaction` opens a transaction (it needs a replica set; set `false` on a standalone server). Migrations are not wrapped in one automatically: call `RunInTransaction` where the work needs it |
 | `MONGODB_MIGRATE_VERIFY_CHECKSUMS` | bool | `true` | Verify migration checksums on startup to detect modifications |
 | `MONGODB_MIGRATE_AUTO` | bool | `false` | Automatically run pending migrations on application start |
-| `MONGODB_MIGRATE_VERSION_SCHEME` | string | `sequential` | Validated but otherwise unused: versions are ordered numerically whichever scheme is named |
-| `MONGODB_MIGRATE_SCHEMA_VERSION_FIELD` | string | `_goe_sv` | Not implemented: the helpers always write `_goe_sv` |
+| `MONGODB_MIGRATE_SCHEMA_VERSION_FIELD` | string | `_goe_sv` | Field the schema-version helpers (`SetSchemaVersion`, `BumpSchemaVersion`, field helpers with `WithSchemaVersion`) write and read when the migrator runs them |
 | `MONGODB_MIGRATE_DRY_RUN` | bool | `false` | Enable dry-run mode by default (preview without applying) |
 
 ---
@@ -698,7 +697,7 @@ goe.New(goe.Options{
 ```
 
 The naming rule is mechanical: every field of `job.Config` is exposed as
-`With<FieldName>` (`JOB_MAX_CONCURRENCY` → `WithMaxConcurrency`). Options apply
+`With<FieldName>` (`JOB_CONCURRENCY` → `WithConcurrency`). Options apply
 in the order given; an invalid option aborts startup inside `goe.New` with every
 problem listed at once, before any Redis connection is attempted.
 
@@ -729,7 +728,6 @@ username and password.
 | Variable | Type | Default | Description |
 |----------|------|---------|-------------|
 | `JOB_CONCURRENCY` | int | `5` | Number of concurrent workers per queue |
-| `JOB_MAX_CONCURRENCY` | int | `100` | Not implemented: nothing limits the total; each served queue gets `JOB_CONCURRENCY` workers |
 | `JOB_POLL_INTERVAL` | duration | `1s` | How often to poll for new jobs |
 | `JOB_SHUTDOWN_TIMEOUT` | duration | `30s` | Timeout for graceful shutdown |
 | `JOB_HEARTBEAT_INTERVAL` | duration | `15s` | Not implemented: workers send no heartbeat |
@@ -766,7 +764,6 @@ username and password.
 
 | Variable | Type | Default | Description |
 |----------|------|---------|-------------|
-| `JOB_METRICS_ENABLED` | bool | `true` | Not implemented: the job module records no metrics of its own |
 
 ---
 
@@ -971,17 +968,15 @@ Distributed tracing (and optional metric export) via OpenTelemetry. Enable with 
 
 | Variable | Type | Default | Description |
 |----------|------|---------|-------------|
-| `OTEL_ENABLED` | bool | `true` | Not implemented: `WithOTel` alone decides. Use `OTEL_EXPORTER_TYPE=none` to export nothing |
+| `OTEL_ENABLED` | bool | `true` | Set `false` to turn tracing off for one deployment where `WithOTel` turned it on: nothing is exported or recorded, no middleware runs, and `goe.OTel()` hands out no-op tracers. `OTEL_SDK_DISABLED=true` does the same |
 | `OTEL_SERVICE_NAME` | string | `APP_NAME` → `goe-app` | Service name reported on traces |
 | `OTEL_SERVICE_VERSION` | string | `APP_VERSION` → `1.0.0` | Service version reported on traces |
-| `OTEL_TRACES_ENABLED` | bool | `true` | Not implemented: traces are generated whenever the module is on |
-| `OTEL_METRICS_ENABLED` | bool | `false` | Not implemented: metrics are exported through Prometheus only |
 | `OTEL_TRACES_SAMPLER` | string | `parentbased_traceidratio` | Trace sampler strategy |
 | `OTEL_TRACES_SAMPLER_ARG` | float | `0.1` | Ratio for the ratio-based samplers, 0 to 1. `0` samples nothing; unset, empty, negative or unparsable falls back to `0.1` |
 | `OTEL_EXPORTER_TYPE` | string | `otlp` | Exporter: `otlp`, `stdout`, or `none` (falls back to `OTEL_EXPORTER`) |
 | `OTEL_EXPORTER` | string | `otlp` | Legacy fallback for `OTEL_EXPORTER_TYPE` |
-| `OTEL_EXPORTER_OTLP_ENDPOINT` | string | `localhost:4317` | OTLP collector endpoint: `host:port`, or a URL (`http://collector:4317`, `https://…`) whose scheme decides TLS |
-| `OTEL_EXPORTER_OTLP_PROTOCOL` | string | `grpc` | Only `grpc` is supported; any other value logs a warning and exports over gRPC |
+| `OTEL_EXPORTER_OTLP_ENDPOINT` | string | `localhost:4317` / `:4318` | OTLP collector endpoint: `host:port`, or a URL (`http://collector:4317`, `https://…`) whose scheme decides TLS. Over HTTP, `/v1/traces` is appended to the URL's path. Without one: `localhost:4317` for gRPC, `localhost:4318` for HTTP |
+| `OTEL_EXPORTER_OTLP_PROTOCOL` | string | `grpc` | `grpc` or `http/protobuf` (`http` means the same). Any other value, `http/json` included, logs a warning and exports over gRPC |
 | `OTEL_EXPORTER_OTLP_INSECURE` | bool | `true` | Disable TLS for a `host:port` endpoint (intended for local dev). Ignored for a URL endpoint: `https://` is always TLS |
 | `OTEL_EXPORTER_OTLP_HEADERS` | string | - | Comma-separated `key=value` headers for OTLP requests |
 | `OTEL_PROPAGATORS` | string | `tracecontext,baggage` | Comma-separated context propagators. `tracecontext` and `baggage` are supported; any other name is ignored with a warning |
@@ -995,7 +990,6 @@ Prometheus metrics endpoint and collectors. Enable with `WithMetrics: true`.
 
 | Variable | Type | Default | Description |
 |----------|------|---------|-------------|
-| `METRICS_ENABLED` | bool | `true` | Not implemented: `WithMetrics` alone decides |
 | `METRICS_PATH` | string | `/metrics` | HTTP path for the Prometheus endpoint |
 | `METRICS_NAMESPACE` | string | `goe` | Prometheus namespace (metric name prefix) |
 | `METRICS_SUBSYSTEM` | string | - | Optional Prometheus subsystem |
@@ -1035,7 +1029,6 @@ Liveness/readiness endpoints. Enable with `WithHealth: true`.
 
 | Variable | Type | Default | Description |
 |----------|------|---------|-------------|
-| `HEALTH_ENABLED` | bool | `true` | Not implemented: `WithHealth` alone decides |
 | `HEALTH_PATH` | string | `/health` | Base path for the health endpoint |
 | `HEALTH_LIVENESS_PATH` | string | `/health/live` | Liveness probe path |
 | `HEALTH_READINESS_PATH` | string | `/health/ready` | Readiness probe path |
