@@ -1,7 +1,6 @@
 import { defineConfig } from 'vitepress'
-import { withMermaid } from 'vitepress-plugin-mermaid'
 
-export default withMermaid(defineConfig(
+export default defineConfig(
   {
     title: 'GOE Framework',
     description: 'Modern Go Application Framework - Built on Fx & Fiber',
@@ -53,4 +52,4 @@ export default withMermaid(defineConfig(
       lineNumbers: true
     }
   }
-))
+)
