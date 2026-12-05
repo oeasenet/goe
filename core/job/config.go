@@ -25,11 +25,16 @@ type Config struct {
 	KeyPrefix string
 
 	// Worker settings
-	Concurrency       int           // Number of concurrent workers per queue
-	MaxConcurrency    int           // Maximum total concurrent workers
-	PollInterval      time.Duration // How often to poll for new jobs
-	ShutdownTimeout   time.Duration // Timeout for graceful shutdown
-	HeartbeatInterval time.Duration // Worker heartbeat interval
+	Concurrency int // Number of concurrent workers per queue
+	// Deprecated: MaxConcurrency has no effect: each served queue gets
+	// Concurrency workers.
+	MaxConcurrency  int
+	PollInterval    time.Duration // How often to poll for new jobs
+	ShutdownTimeout time.Duration // Timeout for graceful shutdown
+	// HeartbeatInterval is how often the leases of running jobs are renewed
+	// and abandoned jobs taken back. A job counts as abandoned when its lease
+	// was not renewed for three intervals.
+	HeartbeatInterval time.Duration
 
 	// Queues are the queues this instance serves from start, in addition to
 	// DefaultQueue: workers consume them and delayed or retried jobs on them
@@ -58,8 +63,9 @@ type Config struct {
 	DLQEnabled bool          // Enable dead letter queue
 	DLQTTL     time.Duration // How long to keep jobs in DLQ
 
-	// Metrics settings
-	MetricsEnabled bool // Enable job metrics collection
+	// Deprecated: MetricsEnabled has no effect: the job module records no
+	// metrics; Manager.Stats reports its figures.
+	MetricsEnabled bool
 }
 
 // DefaultConfig returns the default job configuration

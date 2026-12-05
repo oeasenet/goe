@@ -124,9 +124,30 @@ type Manager struct {
 	// however many workers it hits.
 	popFailing atomic.Int64
 
+	// Leases of the jobs this process runs (lease.go). leaseMu guards leases
+	// and renewFailing; the heartbeat goroutine renews the leases until
+	// stopHeartbeat is closed, which Stop does after the last job ended.
+	leaseMu       sync.Mutex
+	leases        map[string]*lease
+	renewFailing  bool
+	stopHeartbeat chan struct{}
+	heartbeatWG   sync.WaitGroup
+
+	// jobsCtx is the context the handlers run under. Stop cancels it when
+	// the jobs still running have not finished within ShutdownTimeout.
+	jobsCtx    context.Context
+	cancelJobs context.CancelFunc
+
 	// Statistics
 	stats *managerStats
 }
+
+// jobCancelGrace is how long Stop waits, once ShutdownTimeout has run out and
+// the handlers' contexts are cancelled, for them to return and record their
+// outcome. A handler that honours its context returns at once, and recording
+// its outcome takes a few Redis round trips; five seconds covers that with a
+// wide margin without holding a stop up much longer.
+const jobCancelGrace = 5 * time.Second
 
 // managerStats tracks job statistics
 type managerStats struct {
@@ -212,7 +233,9 @@ func NewManager(config *Config, logger contract.Logger) (*Manager, error) {
 		stats: &managerStats{
 			queueStats: make(map[string]*queueStatsInternal),
 		},
+		leases: make(map[string]*lease),
 	}
+	m.jobsCtx, m.cancelJobs = context.WithCancel(context.Background())
 
 	// The queues known from the start get their statistics entry the same
 	// way a queue tracked later does.
@@ -564,6 +587,18 @@ func (m *Manager) Start(_ context.Context) error {
 		m.runPromoter(bgCtx)
 	})
 
+	// Take back the jobs of stopped workers, and keep the leases of the
+	// jobs run here. The heartbeat is not one of m.wg: it has to outlast the
+	// workers, whose jobs it keeps leased while Stop waits for them.
+	m.wg.Go(func() {
+		m.runReaper(bgCtx)
+	})
+	m.stopHeartbeat = make(chan struct{})
+	stop := m.stopHeartbeat
+	m.heartbeatWG.Go(func() {
+		m.runHeartbeat(stop)
+	})
+
 	m.logger.Info("Job manager started",
 		"queues", queues,
 		"workers_per_queue", m.config.Concurrency,
@@ -573,7 +608,15 @@ func (m *Manager) Start(_ context.Context) error {
 	return nil
 }
 
-// Stop gracefully stops all workers
+// Stop gracefully stops all workers.
+//
+// Workers take no new job and the jobs running are given ShutdownTimeout to
+// finish, their leases renewed meanwhile. When that runs out, or ctx ends
+// first, the handlers' contexts are cancelled; a handler that honours its
+// context then returns, and its attempt is recorded as failed and retried.
+// After a short grace the heartbeat stops and Redis is closed. A handler that
+// still runs keeps its job leased until the lease expires; another instance
+// then takes the job back and runs it again.
 func (m *Manager) Stop(ctx context.Context) error {
 	if !m.running.Load() {
 		return nil
@@ -596,9 +639,24 @@ func (m *Manager) Stop(ctx context.Context) error {
 	case <-done:
 		m.logger.Info("Job manager stopped gracefully")
 	case <-time.After(m.config.ShutdownTimeout):
-		m.logger.Warn("Job manager shutdown timed out")
+		m.logger.Warn("Job manager shutdown timed out; cancelling the jobs still running",
+			"active_jobs", m.activeJobs.Load())
+		m.cancelJobs()
+		select {
+		case <-done:
+		case <-time.After(jobCancelGrace):
+		case <-ctx.Done():
+		}
 	case <-ctx.Done():
-		m.logger.Warn("Job manager shutdown cancelled")
+		m.logger.Warn("Job manager shutdown cancelled; cancelling the jobs still running",
+			"active_jobs", m.activeJobs.Load())
+		m.cancelJobs()
+	}
+
+	// Jobs still running past this point keep their leases until they expire.
+	if m.stopHeartbeat != nil {
+		close(m.stopHeartbeat)
+		m.heartbeatWG.Wait()
 	}
 
 	// Close Redis connection

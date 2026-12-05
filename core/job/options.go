@@ -136,8 +136,10 @@ func WithConcurrency(n int) Option {
 	}
 }
 
-// WithMaxConcurrency sets the maximum total concurrent workers across all
-// queues. Replaces JOB_MAX_CONCURRENCY.
+// WithMaxConcurrency validates its argument and has no other effect.
+//
+// Deprecated: nothing limits the total; use WithConcurrency for the workers
+// per queue.
 func WithMaxConcurrency(n int) Option {
 	return func(s *settings) error {
 		if n <= 0 {
@@ -172,8 +174,9 @@ func WithShutdownTimeout(d time.Duration) Option {
 	}
 }
 
-// WithHeartbeatInterval sets the worker heartbeat interval. Replaces
-// JOB_HEARTBEAT_INTERVAL.
+// WithHeartbeatInterval sets how often the leases of running jobs are renewed
+// and abandoned jobs taken back; a job counts as abandoned after three
+// intervals without a renewal. Replaces JOB_HEARTBEAT_INTERVAL.
 func WithHeartbeatInterval(d time.Duration) Option {
 	return func(s *settings) error {
 		if d <= 0 {
@@ -325,8 +328,10 @@ func WithDLQTTL(d time.Duration) Option {
 	}
 }
 
-// WithMetricsEnabled enables or disables job metrics collection. Replaces
-// JOB_METRICS_ENABLED. Enabled by default.
+// WithMetricsEnabled has no effect.
+//
+// Deprecated: the job module records no metrics; Manager.Stats reports its
+// figures.
 func WithMetricsEnabled(enabled bool) Option {
 	return func(s *settings) error { s.cfg.MetricsEnabled = enabled; return nil }
 }

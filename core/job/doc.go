@@ -19,9 +19,9 @@
 // While events are fire-and-forget pub/sub messages, jobs provide:
 //
 //   - Persistent state tracking (pending → running → completed/failed)
-//   - Delivery to a worker, with retries when the handler fails. A job that a
-//     worker had taken when its process was killed is not picked up again:
-//     nothing reads the processing list back yet
+//   - At-least-once execution: a job runs again when its handler fails (up
+//     to its attempts) and when its worker dies while running it (see Crash
+//     recovery), so handlers should be safe to run twice
 //   - Scheduling and delayed execution
 //   - Retry logic with backoff
 //   - Unique job constraints
@@ -231,6 +231,26 @@
 // fails that attempt with ErrHandlerNotFound and is retried like any other
 // failure. During a rolling deploy a later attempt may reach a replica that
 // has the handler; a job nobody handles ends in the dead letter queue.
+//
+// # Crash recovery
+//
+// A worker leases every job it takes, in Redis, and renews the lease every
+// JOB_HEARTBEAT_INTERVAL (15s by default). A job whose lease went three
+// intervals without a renewal is abandoned: its process was killed, lost
+// Redis for that long, or did not finish it within JOB_SHUTDOWN_TIMEOUT. Any
+// instance serving the queue then puts it back at the front of the queue, and
+// the next free worker runs it. The interrupted run counts as an attempt. A
+// job whose worker died during its last allowed attempt is not run again: it
+// fails with ErrWorkerStopped and moves to the dead letter queue, so a job
+// that takes its worker down every time cannot do so for ever.
+//
+// A worker that turns out to have run a job after it was taken back records a
+// success, so that the copy waiting in the queue is skipped as finished, and
+// nothing else; it logs a warning that the job may have run twice.
+//
+// At shutdown, jobs still running when JOB_SHUTDOWN_TIMEOUT runs out have
+// their context cancelled. A handler that honours it returns, and its attempt
+// is retried like any failure.
 //
 // # Redis outages
 //

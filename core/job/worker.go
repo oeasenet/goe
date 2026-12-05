@@ -184,29 +184,46 @@ func (w *worker) processNextJob(ctx context.Context) error {
 
 	jobID := result
 
+	// Lease the job before anything else (lease.go). Without a lease the job
+	// is not run: it stays in the processing list, and the reaper puts it
+	// back on the queue once the lease it grants there runs out.
+	leased, err := w.manager.takeLease(ctx, w.queue, jobID)
+	if err != nil {
+		return err
+	}
+	if !leased {
+		// Taken back already; whoever takes it from the queue runs it.
+		return nil
+	}
+
 	// Get job data
 	job, err := w.manager.getJobInternal(ctx, jobID)
 	if err != nil {
 		w.manager.logger.Error("Failed to get job", "job_id", jobID, "error", err)
-		// Remove from processing queue
-		w.manager.redis.LRem(ctx, processingKey, 0, jobID)
+		w.manager.finishLease(ctx, jobID)
 		return nil
 	}
 
-	// A cancelled job is not run. Its id can still arrive here: Cancel only
-	// removes it from the queue it believes the job is in, and the job may
-	// have been moved, or taken off the queue, in the same moment.
-	if job.status == contract.JobStatusCancelled {
+	switch job.status {
+	case contract.JobStatusCancelled:
+		// A cancelled job is not run. Its id can still arrive here: Cancel
+		// only removes it from the queue it believes the job is in, and the
+		// job may have been moved, or taken off the queue, in the same moment.
 		w.manager.logger.Debug("Skipping cancelled job", "job_id", jobID, "name", job.name)
-		w.manager.redis.LRem(ctx, processingKey, 0, jobID)
+		w.manager.finishLease(ctx, jobID)
+		return nil
+	case contract.JobStatusCompleted, contract.JobStatusFailed:
+		// Finished already: its worker recorded the outcome and stopped
+		// before it released the job, or ran it on after its lease was taken
+		// back. It is not run again, only cleared away.
+		w.manager.logger.Debug("Skipping finished job", "job_id", jobID, "name", job.name, "status", job.status)
+		w.manager.releaseUniqueKey(ctx, job)
+		w.manager.finishLease(ctx, jobID)
 		return nil
 	}
 
-	// Process the job
 	w.processJob(ctx, job)
-
-	// Remove from processing queue
-	w.manager.redis.LRem(ctx, processingKey, 0, jobID)
+	w.manager.finishLease(ctx, jobID)
 	return nil
 }
 
@@ -217,6 +234,14 @@ func (w *worker) processJob(ctx context.Context, job *jobImpl) {
 	// through the retry budget and ends in the failed state and the dead
 	// letter queue. Counted after the lookup, it was retried forever.
 	job.attempts++
+
+	// A job whose worker stopped during its last allowed attempt arrives here
+	// once more, taken back by the reaper. It is not run again: a job that
+	// takes its worker down every time would otherwise do so for ever.
+	if job.attempts > job.maxAttempts {
+		w.handleFailure(ctx, job, ErrWorkerStopped)
+		return
+	}
 
 	// Get handler
 	handler, ok := w.manager.getHandler(job.name)
@@ -249,8 +274,9 @@ func (w *worker) processJob(ctx context.Context, job *jobImpl) {
 		w.manager.stats.mu.Unlock()
 	}()
 
-	// Create job context with timeout
-	jobCtx, cancel := context.WithTimeout(ctx, job.timeout)
+	// Create job context with timeout. It derives from the manager's jobs
+	// context, which Stop cancels when the shutdown timeout runs out.
+	jobCtx, cancel := context.WithTimeout(w.manager.jobsCtx, job.timeout)
 	defer cancel()
 
 	// Update job context
@@ -258,6 +284,22 @@ func (w *worker) processJob(ctx context.Context, job *jobImpl) {
 
 	// Execute with panic recovery
 	err := w.executeWithRecovery(jobCtx, handler, job)
+
+	// A job taken back while it ran here belongs to whichever worker runs it
+	// next, which records its own outcome. A success is still recorded, so
+	// that a copy not yet started is found finished and skipped; nothing
+	// else is written.
+	if !w.manager.holdsLease(ctx, job.id) {
+		w.manager.logger.Warn("Job finished after it was taken back as abandoned; another worker runs it",
+			"job_id", job.id, "name", job.name, "error", err)
+		if err == nil {
+			job.status = contract.JobStatusCompleted
+			job.completedAt = time.Now()
+			job.lastError = ""
+			_ = w.manager.saveJob(ctx, job)
+		}
+		return
+	}
 
 	if err != nil {
 		w.handleFailure(ctx, job, err)
@@ -297,11 +339,7 @@ func (w *worker) handleSuccess(ctx context.Context, job *jobImpl) {
 	// Record statistics
 	w.manager.recordCompletion(job.queue, true)
 
-	// Clear uniqueness key if set
-	if job.uniqueKey != "" {
-		uniqueKeyRedis := w.manager.uniqueKey(job.queue, job.uniqueKey)
-		w.manager.redis.Del(ctx, uniqueKeyRedis)
-	}
+	w.manager.releaseUniqueKey(ctx, job)
 
 	w.manager.logger.Debug("Job completed successfully",
 		"job_id", job.id,
@@ -373,11 +411,7 @@ func (w *worker) handleFailure(ctx context.Context, job *jobImpl, err error) {
 		// Record statistics
 		w.manager.recordCompletion(job.queue, false)
 
-		// Clear uniqueness key if set
-		if job.uniqueKey != "" {
-			uniqueKeyRedis := w.manager.uniqueKey(job.queue, job.uniqueKey)
-			w.manager.redis.Del(ctx, uniqueKeyRedis)
-		}
+		w.manager.releaseUniqueKey(ctx, job)
 
 		w.manager.logger.Error("Job failed after max retries",
 			"job_id", job.id,
