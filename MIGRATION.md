@@ -53,6 +53,12 @@ application does. Read the checklist first.
 8. **Set `CACHE_PREFIX` (or `APP_NAME`) when the cache shares a Redis database
    with jobs or locks.** `Cache.Flush()` on redis now deletes only the keys
    under the prefix. Without any prefix it is still `FLUSHDB`.
+9. **Look for settings that now take effect.** `OTEL_ENABLED=false` and
+   `OTEL_SDK_DISABLED=true` now turn tracing off, `OTEL_EXPORTER_OTLP_PROTOCOL=http/protobuf`
+   now exports over HTTP (to `localhost:4318` without an endpoint), and
+   `MONGODB_MIGRATE_SCHEMA_VERSION_FIELD` now applies to the schema-version
+   helpers. A deployment that set one of them while it did nothing changes
+   behaviour on upgrade. Retired keys log a warning at startup: remove them.
 
 ### Behaviour changes
 
@@ -69,7 +75,10 @@ application does. Read the checklist first.
 | Metrics: a request whose handler returned an error is counted with the status the client got, not `200`; a panicking request is counted, as `500`; a request matching no route has `path=""` | Checklist 6 |
 | Tracing: spans are named `METHOD /route/:template` (the method alone when no route matched) and carry `http.route`; `http.response.status_code` is the real status; a 5xx sets span status Error and `error.type`; `url.scheme` is `http`/`https` (it held `HTTP/1.1`) | Checklist 6 |
 | `OTEL_RESOURCE_ATTRIBUTES` reaches the resource (it was parsed and dropped); `OTEL_PROPAGATORS` tolerates spaces and warns about unsupported names; `OTEL_TRACES_SAMPLER_ARG=0` samples nothing (it sampled 10%) | Check these three keys if they are set: they now do what they say |
-| `OTEL_EXPORTER_OTLP_ENDPOINT` accepts a URL (`http://collector:4317`), whose scheme decides TLS: `https://` is always TLS even though `OTEL_EXPORTER_OTLP_INSECURE` defaults to true. A URL never connected before. A `OTEL_EXPORTER_OTLP_PROTOCOL` other than `grpc` logs a warning (only gRPC exists) | None for `host:port` endpoints |
+| `OTEL_EXPORTER_OTLP_ENDPOINT` accepts a URL (`http://collector:4317`), whose scheme decides TLS: `https://` is always TLS even though `OTEL_EXPORTER_OTLP_INSECURE` defaults to true. A URL never connected before | None for `host:port` endpoints |
+| `OTEL_ENABLED=false` (or `OTEL_SDK_DISABLED=true`) turns tracing off: no exporter, no middleware, no recorded span, globals untouched; `goe.OTel()` hands out no-op tracers. Both keys were ignored | Checklist 9 |
+| `OTEL_EXPORTER_OTLP_PROTOCOL=http/protobuf` (or `http`) exports over OTLP/HTTP, posting to the endpoint's path plus `/v1/traces`; without an endpoint, to `localhost:4318`. It exported over gRPC. Other values, `http/json` included, warn and export over gRPC | Checklist 9 |
+| `MONGODB_MIGRATE_SCHEMA_VERSION_FIELD` applies to `SetSchemaVersion`, `BumpSchemaVersion` and the field helpers with `WithSchemaVersion` when the migrator runs them; they wrote `_goe_sv` whatever it said | Checklist 9. Documents already versioned under `_goe_sv` by those helpers need moving to the configured field |
 | Health probes answer at `HEALTH_TIMEOUT`: checks still running are reported down (`check timed out`) and the probe is 503, where one stuck check held the probe open indefinitely. The cache check uses a key of its own per run | None |
 | `LOG_OUTPUT=file` with an `app.log` that cannot be opened logs to the console with one warning; every line was lost | None |
 | `Counter`, `Gauge` and `Histogram` no longer panic when the name is already registered with other labels or as another type: one error is logged and the metric returned does nothing | Fix the names the error reports |
@@ -106,20 +115,27 @@ application does. Read the checklist first.
 - `http.ErrorStatus(err)`: the status the default error handler answers an
   error with, for middleware that runs inside the handler chain.
 - `JOB_QUEUES` / `job.WithQueues`: the queues an instance serves from start.
+- `OTEL_ENABLED` / `OTEL_SDK_DISABLED`: switch tracing off per deployment.
+- `OTEL_EXPORTER_OTLP_PROTOCOL=http/protobuf`: OTLP over HTTP.
 - `migrate.ErrIrreversibleMigration`.
 
-### Documentation corrected
+### Retired settings
 
-These settings were documented as working and have never had an effect. The
-reference now says so; nothing changed in the code: `OTEL_ENABLED`,
-`OTEL_TRACES_ENABLED`, `OTEL_METRICS_ENABLED`, `METRICS_ENABLED`,
-`HEALTH_ENABLED`, `JOB_MAX_CONCURRENCY`, `JOB_HEARTBEAT_INTERVAL`,
-`JOB_METRICS_ENABLED`, `MONGODB_MIGRATE_SCHEMA_VERSION_FIELD`,
-`MONGODB_MIGRATE_VERSION_SCHEME`, and `OTEL_EXPORTER_OTLP_PROTOCOL=http`.
+These keys were documented and never had an effect. They are gone from the
+reference; setting one logs `Configuration key has no effect and is ignored`
+at startup with the key's name. Their Go fields, getters and options remain,
+marked `Deprecated`, so code that uses them still compiles.
+
+| Key | Use instead |
+|---|---|
+| `OTEL_TRACES_ENABLED` | `OTEL_ENABLED` (the module only traces) |
+| `OTEL_METRICS_ENABLED` | Metrics go through Prometheus: `goe.Options.WithMetrics` |
+| `METRICS_ENABLED` | `goe.Options.WithMetrics` |
+| `HEALTH_ENABLED` | `goe.Options.WithHealth`. An environment switch that removes the probes a platform restarts on was never a good idea |
+| `MONGODB_MIGRATE_VERSION_SCHEME` | Nothing: versions are ordered as numbers, so sequential numbers and Unix timestamps both work |
+
 `MONGODB_MIGRATE_USE_TRANSACTIONS` governs `Migrator.RunInTransaction` only:
-migrations are not wrapped in a transaction by themselves. The job module does
-not guarantee at-least-once delivery: a job a worker had taken when its process
-was killed is not run again.
+migrations are not wrapped in a transaction by themselves.
 
 ### Security fixes in this release
 
