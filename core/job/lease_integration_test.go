@@ -351,9 +351,11 @@ func TestRecovery_JobOfACrashedWorkerRunsElsewhere(t *testing.T) {
 	assert.Equal(t, 2, job.Attempts(), "the crashed run counts as an attempt")
 	assert.Len(t, liveLogger.warnings("Recovered jobs"), 1)
 
-	exists, err := live.redis.Exists(ctx, live.uniqueKey("default", "report")).Result()
-	require.NoError(t, err)
-	assert.Zero(t, exists, "the run that completed released the uniqueness key")
+	// The worker records the status first and releases the key after it.
+	require.True(t, testutil.AssertEventually(t, func() bool {
+		exists, err := live.redis.Exists(ctx, live.uniqueKey("default", "report")).Result()
+		return err == nil && exists == 0
+	}, 10*time.Second, "the run that completed released the uniqueness key"))
 	require.True(t, testutil.AssertEventually(t, func() bool {
 		n, _ := live.redis.LLen(ctx, live.processingKey("default")).Result()
 		m, _ := live.redis.ZCard(ctx, live.inflightKey("default")).Result()
@@ -429,13 +431,18 @@ func TestRecovery_PoisonJobEndsInTheDeadLetterQueue(t *testing.T) {
 	assert.Zero(t, runs.Load(), "the handler is not run again")
 	assert.Contains(t, failed.LastError(), ErrWorkerStopped.Error())
 
-	entries, err := m.redis.LRange(ctx, m.dlqKey("default"), 0, -1).Result()
-	require.NoError(t, err)
-	require.Len(t, entries, 1, "the job is in the dead-letter queue")
+	// The worker records the status first, then moves the job to the
+	// dead-letter queue and releases its key.
+	var entries []string
+	require.True(t, testutil.AssertEventually(t, func() bool {
+		entries, err = m.redis.LRange(ctx, m.dlqKey("default"), 0, -1).Result()
+		return err == nil && len(entries) == 1
+	}, 10*time.Second, "the job is in the dead-letter queue"))
 	assert.Contains(t, entries[0], jobID)
-	exists, err := m.redis.Exists(ctx, m.uniqueKey("default", "poison")).Result()
-	require.NoError(t, err)
-	assert.Zero(t, exists, "its uniqueness key is released")
+	require.True(t, testutil.AssertEventually(t, func() bool {
+		exists, err := m.redis.Exists(ctx, m.uniqueKey("default", "poison")).Result()
+		return err == nil && exists == 0
+	}, 10*time.Second, "its uniqueness key is released"))
 }
 
 // TestStop_CancelsJobsStillRunningAtTheShutdownTimeout: handlers run under a
