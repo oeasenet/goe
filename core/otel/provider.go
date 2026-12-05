@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"net/url"
+	"path"
 	"slices"
 	"strings"
 
@@ -11,24 +12,42 @@ import (
 	"go.opentelemetry.io/otel"
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/exporters/otlp/otlptrace/otlptracegrpc"
+	"go.opentelemetry.io/otel/exporters/otlp/otlptrace/otlptracehttp"
 	"go.opentelemetry.io/otel/exporters/stdout/stdouttrace"
 	"go.opentelemetry.io/otel/propagation"
 	"go.opentelemetry.io/otel/sdk/resource"
 	sdktrace "go.opentelemetry.io/otel/sdk/trace"
 	semconv "go.opentelemetry.io/otel/semconv/v1.45.0"
 	"go.opentelemetry.io/otel/trace"
+	"go.opentelemetry.io/otel/trace/noop"
 )
 
 // Provider implements the OTelProvider interface
 type Provider struct {
+	// tracerProvider is nil when tracing is disabled (Config.Enabled).
 	tracerProvider *sdktrace.TracerProvider
 	propagator     propagation.TextMapPropagator
 	config         *Config
 	logger         contract.Logger
 }
 
-// NewProvider creates a new OpenTelemetry provider
+// NewProvider creates a new OpenTelemetry provider.
+//
+// With tracing disabled (Config.Enabled) it builds no exporter, records no
+// span and leaves the global providers alone; its tracers are no-ops, so code
+// that traces through goe.OTel() keeps working unchanged.
 func NewProvider(ctx context.Context, config *Config, logger contract.Logger) (*Provider, error) {
+	if !config.Enabled() {
+		logger.Info("OpenTelemetry disabled; spans are neither recorded nor exported",
+			"service", config.ServiceName(),
+		)
+		return &Provider{
+			propagator: createPropagator(config, logger),
+			config:     config,
+			logger:     logger,
+		}, nil
+	}
+
 	// Create resource
 	res, err := createResource(ctx, config)
 	if err != nil {
@@ -73,14 +92,23 @@ func NewProvider(ctx context.Context, config *Config, logger contract.Logger) (*
 	}, nil
 }
 
-// TracerProvider returns the OpenTelemetry tracer provider
+// TracerProvider returns the OpenTelemetry tracer provider; a no-op one when
+// tracing is disabled.
 func (p *Provider) TracerProvider() trace.TracerProvider {
+	if p.tracerProvider == nil {
+		return noop.NewTracerProvider()
+	}
 	return p.tracerProvider
 }
 
 // Tracer returns a named tracer for creating spans
 func (p *Provider) Tracer(name string, opts ...trace.TracerOption) trace.Tracer {
-	return p.tracerProvider.Tracer(name, opts...)
+	return p.TracerProvider().Tracer(name, opts...)
+}
+
+// enabled reports whether the provider records and exports spans.
+func (p *Provider) enabled() bool {
+	return p.tracerProvider != nil
 }
 
 // TextMapPropagator returns the text map propagator for context propagation
@@ -90,12 +118,18 @@ func (p *Provider) TextMapPropagator() propagation.TextMapPropagator {
 
 // Shutdown gracefully shuts down the OpenTelemetry provider
 func (p *Provider) Shutdown(ctx context.Context) error {
+	if p.tracerProvider == nil {
+		return nil
+	}
 	p.logger.Debug("Shutting down OpenTelemetry provider")
 	return p.tracerProvider.Shutdown(ctx)
 }
 
 // ForceFlush forces a flush of pending spans
 func (p *Provider) ForceFlush(ctx context.Context) error {
+	if p.tracerProvider == nil {
+		return nil
+	}
 	return p.tracerProvider.ForceFlush(ctx)
 }
 
@@ -134,10 +168,9 @@ func createTraceExporter(ctx context.Context, config *Config, logger contract.Lo
 	case "none":
 		return &noopExporter{}, nil
 	default: // "otlp", and any other value
-		// The OTLP exporter speaks gRPC only.
-		if protocol := config.OTLPProtocol(); !strings.EqualFold(strings.TrimSpace(protocol), "grpc") {
-			logger.Warn("Unsupported OTEL_EXPORTER_OTLP_PROTOCOL; only gRPC is supported, exporting over gRPC",
-				"protocol", protocol,
+		if config.otlpProtocol() == "" {
+			logger.Warn("Unsupported OTEL_EXPORTER_OTLP_PROTOCOL; supported are grpc and http/protobuf, exporting over gRPC",
+				"protocol", config.OTLPProtocol(),
 			)
 		}
 		return createOTLPExporter(ctx, config)
@@ -149,6 +182,10 @@ func createTraceExporter(ctx context.Context, config *Config, logger contract.Lo
 // scheme decide whether the connection uses TLS. For a bare host:port the
 // insecure setting decides.
 func createOTLPExporter(ctx context.Context, config *Config) (sdktrace.SpanExporter, error) {
+	if config.otlpProtocol() == protocolHTTPProtobuf {
+		return createOTLPHTTPExporter(ctx, config)
+	}
+
 	var opts []otlptracegrpc.Option
 
 	if endpoint := config.OTLPEndpoint(); isEndpointURL(endpoint) {
@@ -167,6 +204,37 @@ func createOTLPExporter(ctx context.Context, config *Config) (sdktrace.SpanExpor
 	}
 
 	return otlptracegrpc.New(ctx, opts...)
+}
+
+// otlpTracesPath is the path OTLP over HTTP posts traces to, below the
+// endpoint's own path.
+const otlpTracesPath = "v1/traces"
+
+// createOTLPHTTPExporter creates the OTLP exporter for http/protobuf. The
+// endpoint is the generic OTEL_EXPORTER_OTLP_ENDPOINT, so, as the
+// OpenTelemetry specification says for it, the traces path is appended to a
+// URL's path: http://collector:4318/otlp posts to /otlp/v1/traces. As for gRPC,
+// the scheme of a URL decides TLS and the insecure setting applies to a bare
+// host:port, which posts to /v1/traces.
+func createOTLPHTTPExporter(ctx context.Context, config *Config) (sdktrace.SpanExporter, error) {
+	var opts []otlptracehttp.Option
+
+	if endpoint := config.OTLPEndpoint(); isEndpointURL(endpoint) {
+		u, _ := url.Parse(endpoint) // isEndpointURL parsed it already
+		u.Path = path.Join("/", u.Path, otlpTracesPath)
+		opts = append(opts, otlptracehttp.WithEndpointURL(u.String()))
+	} else {
+		opts = append(opts, otlptracehttp.WithEndpoint(endpoint))
+		if config.OTLPInsecure() {
+			opts = append(opts, otlptracehttp.WithInsecure())
+		}
+	}
+
+	if headers := config.OTLPHeaders(); len(headers) > 0 {
+		opts = append(opts, otlptracehttp.WithHeaders(headers))
+	}
+
+	return otlptracehttp.New(ctx, opts...)
 }
 
 // isEndpointURL reports whether endpoint is an http or https URL rather than a

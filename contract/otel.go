@@ -37,13 +37,17 @@ type OTelConfig struct {
 	ServiceVersion string
 
 	// Tracing configuration
+
+	// Deprecated: TracesEnabled has no effect: the module only traces, so
+	// Enabled turns it off.
 	TracesEnabled bool
 	// TraceSampler is the trace sampling strategy (always_on, always_off, traceidratio, parentbased_always_on, parentbased_always_off, parentbased_traceidratio)
 	TraceSampler string
 	// TraceSamplerArg is the argument for ratio-based samplers (0.0-1.0)
 	TraceSamplerArg float64
 
-	// Metrics configuration
+	// Deprecated: MetricsEnabled has no effect: GOE exports metrics through
+	// Prometheus, not OpenTelemetry.
 	MetricsEnabled bool
 
 	// Exporter configuration

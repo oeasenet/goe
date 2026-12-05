@@ -2,6 +2,8 @@ package otel
 
 import (
 	"context"
+	"maps"
+	"slices"
 
 	"github.com/gofiber/fiber/v3"
 	"go.oease.dev/goe/v2/contract"
@@ -18,6 +20,7 @@ type Module struct {
 // NewModule creates a new OpenTelemetry module
 func NewModule(ctx context.Context, cfg contract.Config, logger contract.Logger) (*Module, error) {
 	config := NewConfig(cfg)
+	warnRetiredKeys(cfg, logger.With("module", "otel"))
 
 	// Create provider
 	provider, err := NewProvider(ctx, config, logger)
@@ -39,6 +42,9 @@ func (m *Module) Name() string {
 
 // OnStart is called when the module starts
 func (m *Module) OnStart(ctx context.Context) error {
+	if !m.provider.enabled() {
+		return nil
+	}
 	m.logger.Info("OpenTelemetry module started",
 		"service", m.config.ServiceName(),
 		"exporter", m.config.ExporterType(),
@@ -57,8 +63,12 @@ func (m *Module) Provider() contract.OTelProvider {
 	return m.provider
 }
 
-// RegisterMiddleware registers the OpenTelemetry tracing middleware
+// RegisterMiddleware registers the OpenTelemetry tracing middleware. With
+// tracing disabled it registers nothing, so requests carry no tracing cost.
 func (m *Module) RegisterMiddleware(app *fiber.App) {
+	if !m.provider.enabled() {
+		return
+	}
 	cfg := DefaultMiddlewareConfig(m.config.ServiceName())
 	cfg.Tracer = m.provider.Tracer(m.config.ServiceName())
 	cfg.Propagators = m.provider.TextMapPropagator()
@@ -111,4 +121,26 @@ func FxModule() fx.Option {
 	return fx.Module("otel",
 		fx.Provide(ProvideModule),
 	)
+}
+
+// retiredKeys are configuration keys that were documented but never had an
+// effect, mapped to what to use instead ("" when there is nothing to use).
+var retiredKeys = map[string]string{
+	"OTEL_TRACES_ENABLED":  "OTEL_ENABLED",
+	"OTEL_METRICS_ENABLED": "",
+}
+
+// warnRetiredKeys logs one warning for each retired key that is set, so a
+// deployment that still sets one learns that it does nothing.
+func warnRetiredKeys(cfg contract.Config, logger contract.Logger) {
+	for _, key := range slices.Sorted(maps.Keys(retiredKeys)) {
+		if !cfg.Has(key) {
+			continue
+		}
+		fields := []any{"key", key}
+		if use := retiredKeys[key]; use != "" {
+			fields = append(fields, "use", use)
+		}
+		logger.Warn("Configuration key has no effect and is ignored", fields...)
+	}
 }

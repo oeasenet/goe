@@ -19,8 +19,14 @@ func NewConfig(cfg contract.Config) *Config {
 	return &Config{config: cfg}
 }
 
-// Enabled returns whether OpenTelemetry is enabled
+// Enabled returns whether tracing is on. goe.Options.WithOTel turns the
+// module on in code; OTEL_ENABLED=false, or OTEL_SDK_DISABLED=true as the
+// OpenTelemetry specification names it, turns it off for one deployment
+// without a rebuild. Off, nothing is exported and no span is recorded.
 func (c *Config) Enabled() bool {
+	if c.config.GetBool("OTEL_SDK_DISABLED") {
+		return false
+	}
 	if c.config.Has("OTEL_ENABLED") {
 		return c.config.GetBool("OTEL_ENABLED")
 	}
@@ -52,7 +58,10 @@ func (c *Config) ServiceVersion() string {
 	return version
 }
 
-// TracesEnabled returns whether traces are enabled
+// TracesEnabled returns what OTEL_TRACES_ENABLED holds.
+//
+// Deprecated: OTEL_TRACES_ENABLED has no effect: the module only traces, so
+// use OTEL_ENABLED to turn it off.
 func (c *Config) TracesEnabled() bool {
 	if c.config.Has("OTEL_TRACES_ENABLED") {
 		return c.config.GetBool("OTEL_TRACES_ENABLED")
@@ -60,7 +69,10 @@ func (c *Config) TracesEnabled() bool {
 	return true // Enabled by default
 }
 
-// MetricsEnabled returns whether OTel metrics export is enabled
+// MetricsEnabled returns what OTEL_METRICS_ENABLED holds.
+//
+// Deprecated: OTEL_METRICS_ENABLED has no effect: GOE exports metrics through
+// Prometheus (goe.Options.WithMetrics), not OpenTelemetry.
 func (c *Config) MetricsEnabled() bool {
 	if c.config.Has("OTEL_METRICS_ENABLED") {
 		return c.config.GetBool("OTEL_METRICS_ENABLED")
@@ -119,17 +131,41 @@ func (c *Config) ExporterType() string {
 }
 
 // OTLPEndpoint returns the OTLP collector endpoint: a host:port, or an http or
-// https URL such as http://collector:4317
+// https URL such as http://collector:4317. Without one it is localhost on the
+// port collectors listen on for the protocol: 4317 for gRPC, 4318 for HTTP.
 func (c *Config) OTLPEndpoint() string {
 	endpoint := c.config.GetString("OTEL_EXPORTER_OTLP_ENDPOINT")
 	if endpoint == "" {
+		if c.otlpProtocol() == protocolHTTPProtobuf {
+			return "localhost:4318"
+		}
 		return "localhost:4317"
 	}
 	return endpoint
 }
 
-// OTLPProtocol returns the OTLP protocol asked for. Only grpc is implemented;
-// the provider warns about any other value and exports over gRPC.
+// The OTLP protocols the exporter speaks.
+const (
+	protocolGRPC         = "grpc"
+	protocolHTTPProtobuf = "http/protobuf"
+)
+
+// otlpProtocol returns the protocol OTEL_EXPORTER_OTLP_PROTOCOL selects: grpc
+// (the default) or http/protobuf, which "http" also names. Any other value
+// gives "" and the exporter falls back to gRPC.
+func (c *Config) otlpProtocol() string {
+	switch strings.ToLower(strings.TrimSpace(c.OTLPProtocol())) {
+	case protocolGRPC:
+		return protocolGRPC
+	case protocolHTTPProtobuf, "http":
+		return protocolHTTPProtobuf
+	}
+	return ""
+}
+
+// OTLPProtocol returns the OTLP protocol asked for: grpc (the default) or
+// http/protobuf ("http" means the same). The provider warns about any other
+// value, http/json included, and exports over gRPC.
 func (c *Config) OTLPProtocol() string {
 	protocol := c.config.GetString("OTEL_EXPORTER_OTLP_PROTOCOL")
 	if protocol == "" {
