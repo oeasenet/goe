@@ -242,8 +242,8 @@ func (c *Config) ToContractConfig() contract.OTelConfig {
 		Enabled:            c.Enabled(),
 		ServiceName:        c.ServiceName(),
 		ServiceVersion:     c.ServiceVersion(),
-		TracesEnabled:      c.TracesEnabled(),
-		MetricsEnabled:     c.MetricsEnabled(),
+		TracesEnabled:      c.TracesEnabled(),  //nolint:staticcheck // deprecated, still filled for code that reads it
+		MetricsEnabled:     c.MetricsEnabled(), //nolint:staticcheck // deprecated, still filled for code that reads it
 		TraceSampler:       c.TraceSampler(),
 		TraceSamplerArg:    c.TraceSamplerArg(),
 		ExporterType:       c.ExporterType(),

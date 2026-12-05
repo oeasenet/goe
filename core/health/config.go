@@ -67,7 +67,7 @@ func (c *Config) Timeout() time.Duration {
 // ToContractConfig converts to contract.HealthConfig
 func (c *Config) ToContractConfig() contract.HealthConfig {
 	return contract.HealthConfig{
-		Enabled:       c.Enabled(),
+		Enabled:       c.Enabled(), //nolint:staticcheck // deprecated, still filled for code that reads it
 		Path:          c.Path(),
 		LivenessPath:  c.LivenessPath(),
 		ReadinessPath: c.ReadinessPath(),
