@@ -8,6 +8,7 @@ import (
 	"github.com/redis/go-redis/v9"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.oease.dev/goe/v2/contract"
 	goeconfig "go.oease.dev/goe/v2/core/config"
 )
 
@@ -404,4 +405,41 @@ func TestOptions_ErrorMessagesNameTheOption(t *testing.T) {
 	assert.Contains(t, errs[0].Error(), "WithRedisPoolSize")
 	joined := errors.Join(errs...)
 	assert.Contains(t, joined.Error(), "job option 1")
+}
+
+// warnLogger keeps the warnings it is given.
+type warnLogger struct {
+	nopLogger
+	warns [][]any
+}
+
+func (l *warnLogger) Warn(msg string, args ...any) {
+	l.warns = append(l.warns, append([]any{msg}, args...))
+}
+
+func (l *warnLogger) With(...any) contract.Logger { return l }
+
+// JOB_MAX_CONCURRENCY and JOB_METRICS_ENABLED never had an effect and are
+// retired. Setting one logs a warning naming it, and what to use instead.
+func TestNewModule_WarnsAboutRetiredKeys(t *testing.T) {
+	cfg := newMockConfig()
+	cfg.Set("JOB_REDIS_HOSTS", "127.0.0.1:1")
+	cfg.Set("JOB_MAX_CONCURRENCY", 50)
+	cfg.Set("JOB_METRICS_ENABLED", false)
+	logger := &warnLogger{}
+
+	m, err := NewModule(cfg, logger)
+	require.NoError(t, err)
+	defer func() { _ = m.manager.redis.Close() }()
+
+	assert.Equal(t, [][]any{
+		{"Configuration key has no effect and is ignored", "key", "JOB_MAX_CONCURRENCY", "use", "JOB_CONCURRENCY"},
+		{"Configuration key has no effect and is ignored", "key", "JOB_METRICS_ENABLED"},
+	}, logger.warns)
+
+	quiet := &warnLogger{}
+	m2, err := NewModule(newMockConfig(), quiet)
+	require.NoError(t, err)
+	defer func() { _ = m2.manager.redis.Close() }()
+	assert.Empty(t, quiet.warns)
 }

@@ -35,6 +35,8 @@ func NewModule(config contract.Config, logger contract.Logger, opts ...Option) (
 		return nil, errors.Join(optErrs...)
 	}
 
+	warnRetiredKeys(config, logger)
+
 	// Create manager
 	manager, err := NewManager(jobConfig, logger)
 	if err != nil {
@@ -147,4 +149,15 @@ func (m *Module) ValidateConfig() error {
 	}
 
 	return v.Validate()
+}
+
+// warnRetiredKeys logs a warning for each configuration key that is set but
+// was retired because it never had an effect.
+func warnRetiredKeys(config contract.Config, logger contract.Logger) {
+	if config.Has("JOB_MAX_CONCURRENCY") {
+		logger.Warn("Configuration key has no effect and is ignored", "key", "JOB_MAX_CONCURRENCY", "use", "JOB_CONCURRENCY")
+	}
+	if config.Has("JOB_METRICS_ENABLED") {
+		logger.Warn("Configuration key has no effect and is ignored", "key", "JOB_METRICS_ENABLED")
+	}
 }
