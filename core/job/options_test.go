@@ -181,6 +181,8 @@ func TestOptions_Validation(t *testing.T) {
 		{"WithSchedulerInterval zero", WithSchedulerInterval(0)},
 		{"WithDefaultUniqueTTL zero", WithDefaultUniqueTTL(0)},
 		{"WithDLQTTL zero", WithDLQTTL(0)},
+		{"WithRetention zero", WithRetention(0)},
+		{"WithDLQMaxLen zero", WithDLQMaxLen(0)},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -213,6 +215,8 @@ func TestOptions_AllFieldsApply(t *testing.T) {
 		WithDefaultUniqueTTL(2 * time.Hour),
 		WithDLQEnabled(false),
 		WithDLQTTL(48 * time.Hour),
+		WithRetention(72 * time.Hour),
+		WithDLQMaxLen(50),
 		WithMetricsEnabled(false),
 	})
 	require.Empty(t, errs)
@@ -239,7 +243,24 @@ func TestOptions_AllFieldsApply(t *testing.T) {
 	assert.Equal(t, 2*time.Hour, resolved.DefaultUniqueTTL)
 	assert.False(t, resolved.DLQEnabled)
 	assert.Equal(t, 48*time.Hour, resolved.DLQTTL)
+	assert.Equal(t, 72*time.Hour, resolved.Retention)
+	assert.Equal(t, 50, resolved.DLQMaxLen)
 	assert.False(t, resolved.MetricsEnabled)
+}
+
+// Finished job records and the dead-letter list are bounded by default, so the
+// job keys cannot fill Redis on their own.
+func TestConfig_RetentionAndDLQMaxLen(t *testing.T) {
+	defaults := LoadConfig(newMockConfig())
+	assert.Equal(t, 7*24*time.Hour, defaults.Retention)
+	assert.Equal(t, 1000, defaults.DLQMaxLen)
+
+	cfg := newMockConfig()
+	cfg.Set("JOB_RETENTION", 72*time.Hour)
+	cfg.Set("JOB_DLQ_MAX_LEN", 50)
+	fromEnv := LoadConfig(cfg)
+	assert.Equal(t, 72*time.Hour, fromEnv.Retention)
+	assert.Equal(t, 50, fromEnv.DLQMaxLen)
 }
 
 // TestOptions_Queues covers the queues an instance declares up front:

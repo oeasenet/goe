@@ -5,6 +5,35 @@ your application does. Releases with neither are not listed here.
 
 ---
 
+## v2.9.1
+
+No public API is removed or changed. Two job settings are new, and both change
+what Redis keeps.
+
+- **Finished job records expire.** A completed, failed or cancelled job's record
+  (`<JOB_KEY_PREFIX>data:<id>`) now expires after `JOB_RETENTION`
+  (`job.WithRetention`), 7 days by default. Before, every job's record was kept
+  forever, so the job Redis grew by one record per job run and never shrank.
+  `Manager.Get` on a job that finished longer ago returns an error. A pending,
+  scheduled or running job's record still never expires.
+- **The dead letter queue is capped.** Each queue's DLQ keeps its newest
+  `JOB_DLQ_MAX_LEN` (`job.WithDLQMaxLen`) entries, 1,000 by default. Before, a job
+  that kept failing grew the list without bound, and each push renewed its
+  `JOB_DLQ_TTL`, so it never expired either.
+
+Records already stored keep no expiry. To give them one after upgrading, with the
+default prefix and 7 days:
+
+```bash
+redis-cli -u "$JOB_REDIS_URL" --scan --pattern 'goe:job:data:*' \
+  | xargs -r -n 100 sh -c 'for k; do redis-cli -u "$JOB_REDIS_URL" EXPIRE "$k" 604800 NX >/dev/null; done' _
+```
+
+That gives the records of pending and scheduled jobs an expiry too: run it while
+no job is waiting, or skip the keys of jobs still queued.
+
+---
+
 ## v2.9.0
 
 No public API is removed or changed. Every dependency moves to its latest

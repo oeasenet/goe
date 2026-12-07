@@ -541,7 +541,18 @@ func (m *Manager) saveJob(ctx context.Context, job *jobImpl) error {
 	if err != nil {
 		return err
 	}
-	return m.redis.Set(ctx, m.jobKey(job.id), jobBytes, 0).Err()
+	return m.redis.Set(ctx, m.jobKey(job.id), jobBytes, m.recordTTL(job.status)).Err()
+}
+
+// recordTTL keeps a finished job's record for Retention and a job still to run
+// for good, so a waiting job can never lose its record.
+func (m *Manager) recordTTL(status contract.JobStatus) time.Duration {
+	switch status {
+	case contract.JobStatusCompleted, contract.JobStatusFailed, contract.JobStatusCancelled:
+		return m.config.Retention
+	default:
+		return 0
+	}
 }
 
 // Start starts the job workers and scheduler
@@ -1110,6 +1121,9 @@ func (m *Manager) moveToDLQ(ctx context.Context, job *jobImpl) error {
 	// Add to DLQ with TTL
 	pipe := m.redis.Pipeline()
 	pipe.LPush(ctx, dlqKey, dlqBytes)
+	if m.config.DLQMaxLen > 0 {
+		pipe.LTrim(ctx, dlqKey, 0, int64(m.config.DLQMaxLen)-1)
+	}
 	pipe.Expire(ctx, dlqKey, m.config.DLQTTL)
 	_, err = pipe.Exec(ctx)
 

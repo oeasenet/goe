@@ -62,6 +62,10 @@ type Config struct {
 	// Dead letter queue settings
 	DLQEnabled bool          // Enable dead letter queue
 	DLQTTL     time.Duration // How long to keep jobs in DLQ
+	DLQMaxLen  int           // Newest entries a queue's DLQ keeps
+
+	// How long a completed, failed or cancelled job's record is kept
+	Retention time.Duration
 
 	// Deprecated: MetricsEnabled has no effect: the job module records no
 	// metrics; Manager.Stats reports its figures.
@@ -94,6 +98,8 @@ func DefaultConfig() *Config {
 		DefaultUniqueTTL:   time.Hour,
 		DLQEnabled:         true,
 		DLQTTL:             7 * 24 * time.Hour, // 7 days
+		DLQMaxLen:          1000,
+		Retention:          7 * 24 * time.Hour,
 		MetricsEnabled:     true,
 	}
 }
@@ -223,6 +229,12 @@ func LoadConfig(config contract.Config) *Config {
 	}
 	if dlqTTL := config.GetDuration("JOB_DLQ_TTL"); dlqTTL > 0 {
 		cfg.DLQTTL = dlqTTL
+	}
+	if dlqMaxLen := config.GetInt("JOB_DLQ_MAX_LEN"); dlqMaxLen > 0 {
+		cfg.DLQMaxLen = dlqMaxLen
+	}
+	if retention := config.GetDuration("JOB_RETENTION"); retention > 0 {
+		cfg.Retention = retention
 	}
 
 	// Metrics settings
