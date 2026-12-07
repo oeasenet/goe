@@ -328,6 +328,30 @@ func WithDLQTTL(d time.Duration) Option {
 	}
 }
 
+// WithDLQMaxLen sets how many of the newest entries each queue's dead letter
+// queue keeps. Replaces JOB_DLQ_MAX_LEN.
+func WithDLQMaxLen(n int) Option {
+	return func(s *settings) error {
+		if n <= 0 {
+			return fmt.Errorf("WithDLQMaxLen: %d must be positive", n)
+		}
+		s.cfg.DLQMaxLen = n
+		return nil
+	}
+}
+
+// WithRetention sets how long a completed, failed or cancelled job's record is
+// kept. Replaces JOB_RETENTION.
+func WithRetention(d time.Duration) Option {
+	return func(s *settings) error {
+		if d <= 0 {
+			return fmt.Errorf("WithRetention: %v must be positive", d)
+		}
+		s.cfg.Retention = d
+		return nil
+	}
+}
+
 // WithMetricsEnabled has no effect.
 //
 // Deprecated: the job module records no metrics; Manager.Stats reports its

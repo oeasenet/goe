@@ -759,6 +759,13 @@ username and password.
 |----------|------|---------|-------------|
 | `JOB_DLQ_ENABLED` | bool | `true` | Enable dead letter queue for failed jobs |
 | `JOB_DLQ_TTL` | duration | `168h` | How long to keep jobs in DLQ (default: 7 days) |
+| `JOB_DLQ_MAX_LEN` | int | `1000` | Newest entries each queue's DLQ keeps; older ones are dropped |
+
+### Retention
+
+| Variable | Type | Default | Description |
+|----------|------|---------|-------------|
+| `JOB_RETENTION` | duration | `168h` | How long a completed, failed or cancelled job's record is kept. A pending, scheduled or running job's record never expires |
 
 ### Metrics
 

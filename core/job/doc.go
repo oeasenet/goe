@@ -152,6 +152,8 @@
 //	JOB_RETRY_BACKOFF_FACTOR=2.0       # Backoff multiplier
 //	JOB_SCHEDULER_ENABLED=true         # Enable scheduler
 //	JOB_DLQ_ENABLED=true               # Enable dead letter queue
+//	JOB_DLQ_MAX_LEN=1000               # Newest entries each dead letter queue keeps
+//	JOB_RETENTION=168h                 # How long a finished job's record is kept
 //
 // Or from Go code through goe.Options.Job — every Config field has a
 // matching With<FieldName> Option, and code wins over the environment:
@@ -226,6 +228,14 @@
 //	}
 //
 // After max retries are exhausted, jobs move to the dead letter queue.
+//
+// # Bounded storage
+//
+// A completed, failed or cancelled job's record expires after Retention (7
+// days), and each dead letter queue keeps its newest DLQMaxLen entries (1,000),
+// so the job keys stay bounded however long the application runs. A job that
+// is still pending, scheduled or running keeps its record for good. Get on a
+// job that finished longer ago than Retention returns an error.
 //
 // A job whose name has no handler registered in the process that picks it up
 // fails that attempt with ErrHandlerNotFound and is retried like any other
