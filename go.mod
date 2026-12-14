@@ -3,7 +3,7 @@ module go.oease.dev/goe/v2
 go 1.27.0
 
 require (
-	github.com/bytedance/sonic v1.15.5
+	github.com/bytedance/sonic v1.16.0
 	github.com/go-playground/validator/v10 v10.30.6
 	github.com/go-sql-driver/mysql v1.11.0
 	github.com/gofiber/contrib/v3/zap v1.0.21
