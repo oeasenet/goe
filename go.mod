@@ -14,7 +14,7 @@ require (
 	github.com/gofiber/storage/redis/v3 v3.6.5
 	github.com/gofiber/template/html/v3 v3.1.2
 	github.com/gofiber/utils/v2 v2.6.6
-	github.com/jackc/pgx/v5 v5.13.0
+	github.com/jackc/pgx/v5 v5.14.0
 	github.com/microsoft/go-mssqldb v1.12.0
 	github.com/prometheus/client_golang v1.25.0
 	github.com/redis/go-redis/v9 v9.24.1
